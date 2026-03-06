@@ -34,7 +34,7 @@ examples/spleef-client/
     block-remover.test.ts # BlockRemover unit tests (Task 6)
     kill-volume.ts    # KillVolume class (Task 7) - DONE
     kill-volume.test.ts # KillVolume unit tests (Task 7)
-    hud.ts            # DOM overlay HUD (Task 8)
+    hud.ts            # DOM overlay HUD (Task 8) - DONE
     style.css
 ```
 

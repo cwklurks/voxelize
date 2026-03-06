@@ -52,7 +52,7 @@
     "id": 8,
     "title": "Demo polish — HUD, block warning flash, title overlay",
     "priority": 8,
-    "passes": false,
+    "passes": true,
     "description": "Blocks flash orange in the last 100ms before removal. Simple HUD shows blocks remaining. Game title overlay with a Start button."
   }
 ]

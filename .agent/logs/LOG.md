@@ -50,3 +50,10 @@ Started: setup
 - Created `src/kill-volume.test.ts` with 6 vitest tests: above threshold no trigger, below threshold respawn, queue cleared, platform regenerated, cooldown prevents double-trigger, Y=30 boundary
 - Wired into `main.ts`: killVolume.update() in animate loop
 - All 31 tests pass (13 platform + 5 step-tracker + 7 block-remover + 6 kill-volume)
+
+## 2026-03-06 — Task 8: Demo polish — HUD, block warning flash, title overlay
+- Created `src/hud.ts` with HUD class: title card with Start button, block counter (top-right), showTitle/hideTitle/setBlocksRemaining methods
+- Updated `src/block-remover.ts`: added `onWarning` callback (fires at elapsed >= 200ms, 100ms before removal) and `onChange` callback (fires on queue size change)
+- Updated `src/style.css`: dark overlay title card, monospace styling, semi-transparent counter panel, hover effects on Start button
+- Updated `src/main.ts`: HUD instantiation, Start button triggers pointer lock, onWarning sets blocks to Orange Concrete (id from registry), onChange updates HUD counter
+- All 31 tests still pass

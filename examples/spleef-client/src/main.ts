@@ -5,6 +5,7 @@ import * as THREE from "three";
 
 import { setupControls } from "./controls";
 import { BlockRemover } from "./block-remover";
+import { HUD } from "./hud";
 import { KillVolume } from "./kill-volume";
 import { PLATFORM } from "./platform";
 import { StepTracker } from "./step-tracker";
@@ -85,6 +86,11 @@ const animate = () => {
   renderer.render(world, camera);
 };
 
+// HUD
+const hud = new HUD(() => {
+  canvas.requestPointerLock();
+});
+
 // Start
 const start = async () => {
   controls = setupControls(world, camera, renderer, network);
@@ -97,6 +103,19 @@ const start = async () => {
     (x, y, z, id) => world.setVoxelByVoxel(x, y, z, id),
     (x, y, z) => world.getVoxelByVoxel(x, y, z),
   );
+
+  // Warning flash: swap block to Orange Concrete (id 80) 100ms before removal
+  blockRemover.onWarning = (x, y, z) => {
+    const block = world.getBlockByName("Orange Concrete");
+    if (block) {
+      world.setVoxelByVoxel(x, y, z, block.id);
+    }
+  };
+
+  // Update HUD counter when pending queue changes
+  blockRemover.onChange = (count) => {
+    hud.setBlocksRemaining(count);
+  };
 
   killVolume = new KillVolume(
     () => controls.object.position.y,

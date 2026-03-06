@@ -14,3 +14,66 @@ body {
   width: 100vw;
   height: 100vh;
 }
+
+/* HUD overlay — sits above canvas, passes clicks through except on children */
+#hud-overlay {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* Title card — centered */
+#title-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  pointer-events: auto;
+  transition: opacity 0.3s ease;
+}
+
+.title-text {
+  font-family: monospace;
+  font-size: 5rem;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: 0.3em;
+  text-shadow: 0 0 20px rgba(255, 255, 255, 0.3);
+  margin-bottom: 2rem;
+}
+
+#start-btn {
+  font-family: monospace;
+  font-size: 1.4rem;
+  font-weight: 700;
+  padding: 0.8rem 2.4rem;
+  border: 2px solid #fff;
+  background: transparent;
+  color: #fff;
+  cursor: pointer;
+  transition: background 0.2s, color 0.2s;
+}
+
+#start-btn:hover {
+  background: #fff;
+  color: #000;
+}
+
+/* Block counter — top right */
+#block-counter {
+  position: absolute;
+  top: 1rem;
+  right: 1rem;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-family: monospace;
+  font-size: 1.5rem;
+  font-weight: 700;
+  padding: 0.5rem 1rem;
+  border-radius: 4px;
+  pointer-events: none;
+}
