@@ -24,7 +24,7 @@
     "id": 4,
     "title": "Pure utility functions — platform bounds + coordinate math",
     "priority": 4,
-    "passes": false,
+    "passes": true,
     "description": "platform.ts with getPlatformBounds() and worldToBlock(). No engine deps. Fully unit tested with vitest."
   },
   {

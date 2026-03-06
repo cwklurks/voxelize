@@ -21,3 +21,10 @@ Started: setup
 - Spawn position exported as named constant `SPAWN_POSITION = [0, 65, 0]`
 - Wired up `Inputs` with "menu"/"in-game" namespaces, pointer lock toggles namespace
 - Updated `main.ts`: imports controls, calls `controls.update()` in render loop, uses `controls.object.position` for world.update
+
+## 2026-03-06 — Task 4: Pure utility functions — platform bounds + coordinate math
+- Created `src/platform.ts` with PLATFORM constant, worldToBlock, isOnPlatform, isInKillVolume, regeneratePlatform
+- Zero engine imports; regeneratePlatform uses callback pattern for setBlock
+- Created `src/platform.test.ts` with 13 vitest tests covering all functions
+- Added vitest devDependency and test script to package.json
+- All 13 tests pass (including 10000 setBlock calls for regeneratePlatform)
