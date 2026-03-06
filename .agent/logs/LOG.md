@@ -35,3 +35,10 @@ Started: setup
 - Created `src/step-tracker.test.ts` with 5 tests: new block fires event, same block no event, off-platform no event, return-to-platform fires, first step has null prev
 - Wired into `main.ts`: stepTracker.update() in animate loop, dev console.log for step events
 - All 18 tests pass (13 platform + 5 step-tracker)
+
+## 2026-03-06 — Task 6: Block removal — 300ms dt-based voxel mutation
+- Created `src/block-remover.ts` with BlockRemover class: schedule/update/clear, dt-accumulated delay, dedup via Map key
+- Constructor takes setBlock/getBlock callbacks + configurable delay (default 300ms)
+- Created `src/block-remover.test.ts` with 7 vitest tests: pre-delay no removal, exact delay removal, accumulated dt, dedup, air skip, multiple blocks, clear cancels
+- Wired into `main.ts`: THREE.Clock for delta, step event schedules block at PLATFORM.surfaceY, blockRemover.update(delta) in animate loop
+- All 25 tests pass (13 platform + 5 step-tracker + 7 block-remover)

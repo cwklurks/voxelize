@@ -4,6 +4,8 @@ import * as VOXELIZE from "@voxelize/core";
 import * as THREE from "three";
 
 import { setupControls } from "./controls";
+import { BlockRemover } from "./block-remover";
+import { PLATFORM } from "./platform";
 import { StepTracker } from "./step-tracker";
 
 const canvas = document.getElementById("main") as HTMLCanvasElement;
@@ -55,16 +57,22 @@ if (import.meta.env.DEV) {
   });
 }
 
+// Block removal
+let blockRemover: BlockRemover;
+
 // Render loop
 let controls: VOXELIZE.RigidControls;
 let stepTracker: StepTracker;
+const clock = new THREE.Clock();
 
 const animate = () => {
   requestAnimationFrame(animate);
+  const delta = clock.getDelta() * 1000; // ms
 
   if (world.isInitialized) {
     controls.update();
     stepTracker.update();
+    blockRemover.update(delta);
     world.update(
       controls.object.position,
       camera.getWorldDirection(new THREE.Vector3())
@@ -81,6 +89,16 @@ const start = async () => {
     () => controls.object.position,
     stepEmitter
   );
+
+  blockRemover = new BlockRemover(
+    (x, y, z, id) => world.setVoxelByVoxel(x, y, z, id),
+    (x, y, z) => world.getVoxelByVoxel(x, y, z),
+  );
+
+  stepEmitter.addEventListener("step", (e) => {
+    const { curr } = (e as CustomEvent).detail;
+    blockRemover.schedule(curr.x, PLATFORM.surfaceY, curr.z);
+  });
 
   await network.connect(serverUrl.toString(), { secret: "test" });
   await network.join("spleef");

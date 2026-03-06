@@ -38,7 +38,7 @@
     "id": 6,
     "title": "Block removal — 300ms dt-based voxel mutation",
     "priority": 6,
-    "passes": false,
+    "passes": true,
     "description": "BlockRemover queues blocks on step, counts down via accumulated dt, calls world.setVoxelByVoxel() at 300ms."
   },
   {
