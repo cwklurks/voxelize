@@ -4,7 +4,10 @@ use specs::{Component, NullStorage};
 use voxelize::{
     ChunkStage, FlatlandStage, LSystem, Server, Vec3, VoxelAccess, Voxelize, WorldConfig,
 };
-use worlds::{flat::setup_flat_world, terrain::setup_terrain_world, test::setup_test_world};
+use worlds::{
+    flat::setup_flat_world, spleef::setup_spleef_world, terrain::setup_terrain_world,
+    test::setup_test_world,
+};
 
 mod registry;
 mod worlds;
@@ -72,6 +75,10 @@ async fn main() -> std::io::Result<()> {
     server
         .add_world(setup_flat_world(&registry))
         .expect("Could not create flat world.");
+
+    server
+        .add_world(setup_spleef_world(&registry))
+        .expect("Could not create spleef world.");
 
     server.set_action_handle("create_world", |value, server| {
         info!("World creating...");

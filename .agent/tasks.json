@@ -1,0 +1,58 @@
+[
+  {
+    "id": 1,
+    "title": "Server — add Spleef world to existing example server",
+    "priority": 1,
+    "passes": true,
+    "description": "Add a bounded flat 'spleef' world to examples/server using FlatlandStage with min/max chunk limits. Register it in main.rs."
+  },
+  {
+    "id": 2,
+    "title": "Client scaffold — Vite project + Voxelize connection",
+    "priority": 2,
+    "passes": false,
+    "description": "Create examples/spleef-client/ with package.json, vite config, and a main.ts that connects to the spleef world. Player can look around."
+  },
+  {
+    "id": 3,
+    "title": "Player controls + spawn position",
+    "priority": 3,
+    "passes": false,
+    "description": "Wire up RigidControls for WASD movement and mouse look. Spawn player at (0, 70, 0) above the platform."
+  },
+  {
+    "id": 4,
+    "title": "Pure utility functions — platform bounds + coordinate math",
+    "priority": 4,
+    "passes": false,
+    "description": "platform.ts with getPlatformBounds() and worldToBlock(). No engine deps. Fully unit tested with vitest."
+  },
+  {
+    "id": 5,
+    "title": "Step detection — fire event when player moves to new block",
+    "priority": 5,
+    "passes": false,
+    "description": "StepTracker class using worldToBlock(). Emits 'step' event only when the block beneath the player changes."
+  },
+  {
+    "id": 6,
+    "title": "Block removal — 300ms dt-based voxel mutation",
+    "priority": 6,
+    "passes": false,
+    "description": "BlockRemover queues blocks on step, counts down via accumulated dt, calls world.setVoxelByVoxel() at 300ms."
+  },
+  {
+    "id": 7,
+    "title": "Kill volume — fall detection, respawn, platform regeneration",
+    "priority": 7,
+    "passes": false,
+    "description": "Detect player Y < 30, clear removal queue, teleport to spawn, regenerate full platform via API."
+  },
+  {
+    "id": 8,
+    "title": "Demo polish — HUD, block warning flash, title overlay",
+    "priority": 8,
+    "passes": false,
+    "description": "Blocks flash orange in the last 100ms before removal. Simple HUD shows blocks remaining. Game title overlay with a Start button."
+  }
+]
