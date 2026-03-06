@@ -5,6 +5,7 @@ import * as THREE from "three";
 
 import { setupControls } from "./controls";
 import { BlockRemover } from "./block-remover";
+import { KillVolume } from "./kill-volume";
 import { PLATFORM } from "./platform";
 import { StepTracker } from "./step-tracker";
 
@@ -59,6 +60,7 @@ if (import.meta.env.DEV) {
 
 // Block removal
 let blockRemover: BlockRemover;
+let killVolume: KillVolume;
 
 // Render loop
 let controls: VOXELIZE.RigidControls;
@@ -73,6 +75,7 @@ const animate = () => {
     controls.update();
     stepTracker.update();
     blockRemover.update(delta);
+    killVolume.update();
     world.update(
       controls.object.position,
       camera.getWorldDirection(new THREE.Vector3())
@@ -93,6 +96,14 @@ const start = async () => {
   blockRemover = new BlockRemover(
     (x, y, z, id) => world.setVoxelByVoxel(x, y, z, id),
     (x, y, z) => world.getVoxelByVoxel(x, y, z),
+  );
+
+  killVolume = new KillVolume(
+    () => controls.object.position.y,
+    (x, y, z) => controls.object.position.set(x, y, z),
+    (x, y, z, id) => world.setVoxelByVoxel(x, y, z, id),
+    1,
+    blockRemover
   );
 
   stepEmitter.addEventListener("step", (e) => {

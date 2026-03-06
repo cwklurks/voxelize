@@ -42,3 +42,11 @@ Started: setup
 - Created `src/block-remover.test.ts` with 7 vitest tests: pre-delay no removal, exact delay removal, accumulated dt, dedup, air skip, multiple blocks, clear cancels
 - Wired into `main.ts`: THREE.Clock for delta, step event schedules block at PLATFORM.surfaceY, blockRemover.update(delta) in animate loop
 - All 25 tests pass (13 platform + 5 step-tracker + 7 block-remover)
+
+## 2026-03-06 — Task 7: Kill volume — fall detection, respawn, platform regeneration
+- Created `src/kill-volume.ts` with KillVolume class: detects Y < 30, clears BlockRemover queue, teleports to spawn, regenerates platform
+- Constructor takes callback dependencies (getY, teleport, setBlock, stoneId, remover) — no direct engine imports
+- 2000ms cooldown prevents double-trigger after respawn
+- Created `src/kill-volume.test.ts` with 6 vitest tests: above threshold no trigger, below threshold respawn, queue cleared, platform regenerated, cooldown prevents double-trigger, Y=30 boundary
+- Wired into `main.ts`: killVolume.update() in animate loop
+- All 31 tests pass (13 platform + 5 step-tracker + 7 block-remover + 6 kill-volume)

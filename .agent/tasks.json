@@ -45,7 +45,7 @@
     "id": 7,
     "title": "Kill volume — fall detection, respawn, platform regeneration",
     "priority": 7,
-    "passes": false,
+    "passes": true,
     "description": "Detect player Y < 30, clear removal queue, teleport to spawn, regenerate full platform via API."
   },
   {

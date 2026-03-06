@@ -32,7 +32,8 @@ examples/spleef-client/
     step-tracker.test.ts # StepTracker unit tests (Task 5)
     block-remover.ts  # BlockRemover class with dt timer (Task 6) - DONE
     block-remover.test.ts # BlockRemover unit tests (Task 6)
-    kill-volume.ts    # KillVolume class (Task 7)
+    kill-volume.ts    # KillVolume class (Task 7) - DONE
+    kill-volume.test.ts # KillVolume unit tests (Task 7)
     hud.ts            # DOM overlay HUD (Task 8)
     style.css
 ```
