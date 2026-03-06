@@ -15,3 +15,9 @@ Started: setup
 - Created `src/style.css` with full-viewport canvas styling
 - Added `examples/spleef-client` to `pnpm-workspace.yaml`
 - pnpm install succeeded (workspace link to @voxelize/core verified)
+
+## 2026-03-06 — Task 3: Player controls + spawn position
+- Created `src/controls.ts` with `setupControls()` function using `VOXELIZE.RigidControls`
+- Spawn position exported as named constant `SPAWN_POSITION = [0, 65, 0]`
+- Wired up `Inputs` with "menu"/"in-game" namespaces, pointer lock toggles namespace
+- Updated `main.ts`: imports controls, calls `controls.update()` in render loop, uses `controls.object.position` for world.update

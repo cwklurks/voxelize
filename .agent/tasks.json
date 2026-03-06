@@ -17,7 +17,7 @@
     "id": 3,
     "title": "Player controls + spawn position",
     "priority": 3,
-    "passes": false,
+    "passes": true,
     "description": "Wire up RigidControls for WASD movement and mouse look. Spawn player at (0, 70, 0) above the platform."
   },
   {

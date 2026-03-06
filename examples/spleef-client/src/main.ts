@@ -3,6 +3,8 @@ import "./style.css";
 import * as VOXELIZE from "@voxelize/core";
 import * as THREE from "three";
 
+import { setupControls } from "./controls";
+
 const canvas = document.getElementById("main") as HTMLCanvasElement;
 
 // World
@@ -44,17 +46,16 @@ if (serverUrl.origin.includes("localhost")) {
 }
 
 // Render loop
-const clock = new THREE.Clock();
+let controls: VOXELIZE.RigidControls;
 
 const animate = () => {
   requestAnimationFrame(animate);
 
   if (world.isInitialized) {
-    const delta = clock.getDelta();
+    controls.update();
     world.update(
-      camera.position,
-      camera.getWorldDirection(new THREE.Vector3()),
-      delta
+      controls.object.position,
+      camera.getWorldDirection(new THREE.Vector3())
     );
   }
 
@@ -63,11 +64,12 @@ const animate = () => {
 
 // Start
 const start = async () => {
+  controls = setupControls(world, camera, renderer, network);
+
   await network.connect(serverUrl.toString(), { secret: "test" });
   await network.join("spleef");
   await world.initialize();
 
-  camera.position.set(0, 72, 0);
   world.renderRadius = 8;
 
   animate();
