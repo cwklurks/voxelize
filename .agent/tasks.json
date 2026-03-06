@@ -31,7 +31,7 @@
     "id": 5,
     "title": "Step detection — fire event when player moves to new block",
     "priority": 5,
-    "passes": false,
+    "passes": true,
     "description": "StepTracker class using worldToBlock(). Emits 'step' event only when the block beneath the player changes."
   },
   {

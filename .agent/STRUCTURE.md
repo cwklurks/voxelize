@@ -28,7 +28,8 @@ examples/spleef-client/
     controls.ts       # RigidControls setup (Task 3)
     platform.ts       # Pure math utils: worldToBlock, getPlatformBounds, etc. (Task 4)
     platform.test.ts  # Vitest unit tests (Task 4)
-    step-tracker.ts   # StepTracker class (Task 5)
+    step-tracker.ts   # StepTracker class (Task 5) - DONE
+    step-tracker.test.ts # StepTracker unit tests (Task 5)
     block-remover.ts  # BlockRemover class with dt timer (Task 6)
     kill-volume.ts    # KillVolume class (Task 7)
     hud.ts            # DOM overlay HUD (Task 8)

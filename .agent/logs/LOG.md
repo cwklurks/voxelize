@@ -28,3 +28,10 @@ Started: setup
 - Created `src/platform.test.ts` with 13 vitest tests covering all functions
 - Added vitest devDependency and test script to package.json
 - All 13 tests pass (including 10000 setBlock calls for regeneratePlatform)
+
+## 2026-03-06 — Task 5: Step detection — fire event when player moves to new block
+- Created `src/step-tracker.ts` with StepTracker class using worldToBlock/isOnPlatform from platform.ts
+- Emits CustomEvent('step') on EventTarget when player moves to a new block within platform bounds
+- Created `src/step-tracker.test.ts` with 5 tests: new block fires event, same block no event, off-platform no event, return-to-platform fires, first step has null prev
+- Wired into `main.ts`: stepTracker.update() in animate loop, dev console.log for step events
+- All 18 tests pass (13 platform + 5 step-tracker)
