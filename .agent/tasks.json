@@ -10,7 +10,7 @@
     "id": 2,
     "title": "Client scaffold — Vite project + Voxelize connection",
     "priority": 2,
-    "passes": false,
+    "passes": true,
     "description": "Create examples/spleef-client/ with package.json, vite config, and a main.ts that connects to the spleef world. Player can look around."
   },
   {

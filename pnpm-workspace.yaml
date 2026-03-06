@@ -3,6 +3,7 @@ packages:
   - packages/*
   - crates/wasm-mesher
   - examples/client
+  - examples/spleef-client
 
 onlyBuiltDependencies:
   - '@parcel/watcher'
