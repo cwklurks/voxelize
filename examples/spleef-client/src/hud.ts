@@ -28,7 +28,7 @@ export class HUD {
 
     document.body.appendChild(this.overlay);
 
-    const btn = this.titleCard.querySelector("#start-btn") as HTMLButtonElement;
+    const btn = this.titleCard.querySelector("#start-btn")!  as HTMLButtonElement;
     btn.addEventListener("click", () => {
       this.hideTitle();
       this.counter.style.display = "block";
@@ -51,5 +51,13 @@ export class HUD {
 
   hide(): void {
     this.overlay.style.display = "none";
+  }
+
+  showMessage(text: string): void {
+    const msg = document.createElement("div");
+    msg.className = "hud-message";
+    msg.textContent = text;
+    this.overlay.appendChild(msg);
+    setTimeout(() => msg.remove(), 3000);
   }
 }
