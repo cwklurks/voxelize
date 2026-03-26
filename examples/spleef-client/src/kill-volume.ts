@@ -10,6 +10,7 @@ export class KillVolume {
   private threshold: number;
   private cooldownMs: number;
   private lastRespawnTime = -Infinity;
+  onFell: (() => void) | null = null;
 
   constructor(
     getY: () => number,
@@ -35,8 +36,12 @@ export class KillVolume {
 
     if (isInKillVolume(this.getY(), this.threshold)) {
       this.remover.clear();
-      this.teleport(0, PLATFORM.spawnY, 0);
-      regeneratePlatform(this.setBlock, this.stoneId);
+      this.teleport(PLATFORM.spawnX, PLATFORM.spawnY, PLATFORM.spawnZ);
+      if (this.onFell) {
+        this.onFell();
+      } else {
+        regeneratePlatform(this.setBlock, this.stoneId);
+      }
       this.lastRespawnTime = now;
     }
   }

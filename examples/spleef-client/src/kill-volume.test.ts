@@ -82,4 +82,35 @@ describe("KillVolume", () => {
     kv.update();
     expect(teleport).not.toHaveBeenCalled();
   });
+
+  it("calls onFell instead of regenerating when callback is set", () => {
+    const getY = vi.fn(() => 10);
+    const teleport = vi.fn();
+    const setBlock = vi.fn();
+    const remover = { clear: vi.fn() } as unknown as BlockRemover;
+    const onFell = vi.fn();
+
+    const kv = new KillVolume(getY, teleport, setBlock, 1, remover);
+    kv.onFell = onFell;
+    kv.update();
+
+    expect(onFell).toHaveBeenCalledTimes(1);
+    expect(teleport).toHaveBeenCalledWith(0, 70, 0);
+    expect(remover.clear).toHaveBeenCalled();
+    // setBlock should NOT have been called (no platform regeneration)
+    expect(setBlock).not.toHaveBeenCalled();
+  });
+
+  it("still regenerates when onFell is not set", () => {
+    const getY = vi.fn(() => 10);
+    const teleport = vi.fn();
+    const setBlock = vi.fn();
+    const remover = { clear: vi.fn() } as unknown as BlockRemover;
+
+    const kv = new KillVolume(getY, teleport, setBlock, 1, remover);
+    kv.update();
+
+    // setBlock SHOULD have been called (platform regeneration)
+    expect(setBlock).toHaveBeenCalled();
+  });
 });
