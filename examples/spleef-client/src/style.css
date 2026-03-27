@@ -77,3 +77,71 @@ body {
   border-radius: 4px;
   pointer-events: none;
 }
+
+/* Scoreboard */
+#scoreboard {
+  position: fixed;
+  top: 10px;
+  left: 10px;
+  background: rgba(0, 0, 0, 0.7);
+  color: white;
+  font-family: monospace;
+  font-size: 14px;
+  padding: 10px 14px;
+  border-radius: 4px;
+  min-width: 150px;
+  z-index: 100;
+  pointer-events: none;
+}
+
+.scoreboard-row {
+  display: flex;
+  justify-content: space-between;
+  padding: 2px 0;
+}
+
+.scoreboard-row.eliminated {
+  color: #666;
+  text-decoration: line-through;
+}
+
+.player-name {
+  margin-right: 20px;
+}
+
+.player-score {
+  font-weight: bold;
+}
+
+/* Round messages */
+.hud-message {
+  position: fixed;
+  top: 40%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-family: monospace;
+  font-size: 48px;
+  font-weight: bold;
+  color: white;
+  text-shadow: 2px 2px 8px rgba(0, 0, 0, 0.8);
+  animation: hudFadeInOut 3s ease-in-out forwards;
+  pointer-events: none;
+  z-index: 200;
+}
+
+@keyframes hudFadeInOut {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+  15% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  75% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
