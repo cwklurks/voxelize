@@ -1,10 +1,14 @@
 import { MessageProtocol } from "@voxelize/protocol";
-import { Group } from "three";
+import { Group, Vector3 } from "three";
 
 import { NetIntercept } from "./network";
 
 export class Entity<T = any> extends Group {
   public entId: string;
+
+  public entType = "";
+
+  public metadata: T | null = null;
 
   constructor(id: string) {
     super();
@@ -19,6 +23,8 @@ export class Entity<T = any> extends Group {
   onDelete: (data: T) => void;
 
   update?: () => void;
+
+  setHidden?: (hidden: boolean) => void;
 }
 
 /**
@@ -57,7 +63,7 @@ export class Entities extends Group implements NetIntercept {
 
   setClass = (
     type: string,
-    entity: (new (id: string) => Entity) | ((id: string) => Entity)
+    entity: (new (id: string) => Entity) | ((id: string) => Entity),
   ) => {
     this.types.set(type.toLowerCase(), entity);
   };
@@ -91,17 +97,26 @@ export class Entities extends Group implements NetIntercept {
             }
 
             object = this.createEntityOfType(type, id);
-            object.onCreate?.(metadata);
+            if (object) {
+              object.metadata = metadata;
+              object.onCreate?.(metadata);
+            }
 
             break;
           }
           case "UPDATE": {
             if (!object) {
               object = this.createEntityOfType(type, id);
-              object.onCreate?.(metadata);
+              if (object) {
+                object.metadata = metadata;
+                object.onCreate?.(metadata);
+              }
             }
 
-            object.onUpdate?.(metadata);
+            if (object) {
+              object.metadata = metadata;
+              object.onUpdate?.(metadata);
+            }
 
             break;
           }
@@ -131,8 +146,18 @@ export class Entities extends Group implements NetIntercept {
    */
   getEntityById = (id: string) => this.map.get(id);
 
-  update = () => {
+  update = (cameraPos?: Vector3, renderDistance?: number) => {
+    const renderDistSq =
+      cameraPos && renderDistance ? renderDistance * renderDistance : 0;
+
     this.map.forEach((entity) => {
+      if (renderDistSq > 0 && cameraPos && entity.setHidden) {
+        const tooFar =
+          entity.position.distanceToSquared(cameraPos) > renderDistSq;
+        entity.setHidden(tooFar);
+        if (tooFar) return;
+      }
+
       entity.update?.();
     });
   };
@@ -159,6 +184,9 @@ export class Entities extends Group implements NetIntercept {
       object = new (Entity as new (id: string) => Entity)(id);
     } else {
       object = (Entity as (id: string) => Entity)(id);
+    }
+    if (object) {
+      object.entType = type;
     }
     this.map.set(id, object);
     this.add(object);

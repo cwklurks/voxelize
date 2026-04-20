@@ -61,13 +61,18 @@ export class LightShined {
    */
   public ignored: Set<any> = new Set();
 
+  private positionOverrides = new Map<Object3D, Vector3>();
+
   /**
    * Construct a light shined effect manager.
    *
    * @param world The world that the effect is applied to.
    * @param options Parameters to customize the effect.
    */
-  constructor(public world: World, options: Partial<LightShinedOptions> = {}) {
+  constructor(
+    public world: World,
+    options: Partial<LightShinedOptions> = {},
+  ) {
     this.options = { ...defaultOptions, ...options };
 
     this.ignore(Shadow);
@@ -105,17 +110,14 @@ export class LightShined {
     });
   };
 
-  /**
-   * Ignore a certain type of object from being affected by this effect.
-   *
-   * @example
-   * ```ts
-   * // Ignore all shadows. (This is done by default)
-   * lightShined.ignore(VOXELIZE.Shadow);
-   * ```
-   *
-   * @param types A type or a list of types to be ignored by this effect.
-   */
+  setPositionOverride = (obj: Object3D, position: Vector3) => {
+    this.positionOverrides.set(obj, position);
+  };
+
+  clearPositionOverride = (obj: Object3D) => {
+    this.positionOverrides.delete(obj);
+  };
+
   ignore = (...types: any[]) => {
     types.forEach((type) => {
       this.ignored.add(type);
@@ -143,21 +145,21 @@ export class LightShined {
           `
           uniform vec3 lightEffect;
           void main() {
-          `
+          `,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
           "void main() {",
           `
           uniform vec3 lightEffect;
           void main() {
-          `
+          `,
         );
         shader.fragmentShader = shader.fragmentShader.replace(
           "#include <color_fragment>",
           `
           #include <color_fragment>
           diffuseColor.rgb *= lightEffect;
-          `
+          `,
         );
       };
       material.needsUpdate = true;
@@ -247,7 +249,12 @@ export class LightShined {
     }
 
     if (color === null) {
-      obj.getWorldPosition(position);
+      const override = this.positionOverrides.get(obj);
+      if (override) {
+        position.copy(override);
+      } else {
+        obj.getWorldPosition(position);
+      }
 
       if (this.world.usesShaderLighting) {
         color = this.computeShaderBasedLight(position);
@@ -277,7 +284,7 @@ export class LightShined {
     const sunlightFactor = sunlightNorm ** 2 * sunlightIntensity.value;
     const s = Math.min(
       sunlightFactor + minLightLevel.value * sunlightNorm + baseAmbient.value,
-      1
+      1,
     );
 
     const torchR = (red / maxLightLevel) ** 2;
@@ -288,7 +295,7 @@ export class LightShined {
     return tempColor.setRGB(
       s + torchR * torchAttenuation,
       s + torchG * torchAttenuation,
-      s + torchB * torchAttenuation
+      s + torchB * torchAttenuation,
     );
   }
 
@@ -300,13 +307,17 @@ export class LightShined {
 
     const shadowFactor = this.computeShadowFactor(pos);
 
-    const avgNdotL = 0.5;
-    const sunContrib = sunlightIntensity.value * avgNdotL * shadowFactor;
-
-    const torchLight = this.getTorchLightAtPosition(pos);
-
     const voxel = ChunkUtils.mapWorldToVoxel(pos.toArray());
     const lightValues = this.world.getLightValuesAt(...voxel);
+
+    const sunExposure = lightValues ? lightValues.sunlight / maxLightLevel : 0;
+    const tunnelDarkening = sunExposure * sunExposure;
+
+    const avgNdotL = 0.5;
+    const sunContrib =
+      sunlightIntensity.value * avgNdotL * shadowFactor * sunExposure;
+
+    const torchLight = this.getTorchLightAtPosition(pos);
 
     let cpuTorchR = 0,
       cpuTorchG = 0,
@@ -317,26 +328,37 @@ export class LightShined {
       cpuTorchB = (lightValues.blue / maxLightLevel) ** 2;
     }
 
-    const sunBasedLight = ambientColor.value.r + sunColor.value.r * sunContrib;
+    const globalAmbientR = 0.04;
+    const globalAmbientG = 0.045;
+    const globalAmbientB = 0.06;
+
+    const skyAmbientR = ambientColor.value.r * tunnelDarkening;
+    const skyAmbientG = ambientColor.value.g * tunnelDarkening;
+    const skyAmbientB = ambientColor.value.b * tunnelDarkening;
+
+    const sunBasedLight = skyAmbientR + sunColor.value.r * sunContrib;
     const torchAttenuation = 1.0 - Math.min(sunBasedLight, 1.0) * 0.8;
 
     const totalR =
-      ambientColor.value.r +
+      globalAmbientR +
+      skyAmbientR +
       sunColor.value.r * sunContrib +
       (torchLight.r + cpuTorchR) * torchAttenuation;
     const totalG =
-      ambientColor.value.g +
+      globalAmbientG +
+      skyAmbientG +
       sunColor.value.g * sunContrib +
       (torchLight.g + cpuTorchG) * torchAttenuation;
     const totalB =
-      ambientColor.value.b +
+      globalAmbientB +
+      skyAmbientB +
       sunColor.value.b * sunContrib +
       (torchLight.b + cpuTorchB) * torchAttenuation;
 
     return tempColor.setRGB(
       Math.min(totalR, this.options.maxBrightness),
       Math.min(totalG, this.options.maxBrightness),
-      Math.min(totalB, this.options.maxBrightness)
+      Math.min(totalB, this.options.maxBrightness),
     );
   }
 
@@ -355,7 +377,7 @@ export class LightShined {
 
       const attenuation = Math.pow(
         Math.max(0, 1 - dist / light.radius),
-        light.falloffExponent
+        light.falloffExponent,
       );
       const intensity = light.intensity * attenuation;
 
@@ -385,7 +407,7 @@ export class LightShined {
     const hit = this.world.raycastVoxels(
       pos.toArray() as [number, number, number],
       dir,
-      maxDist
+      maxDist,
     );
 
     if (hit) {

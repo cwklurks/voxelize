@@ -11,7 +11,7 @@ import {
   RGBADepthPacking,
   Scene,
   Texture,
-  UnsignedShortType,
+  UnsignedIntType,
   Vector3,
   WebGLRenderTarget,
   WebGLRenderer,
@@ -24,6 +24,7 @@ export interface CSMConfig {
   shadowBias: number;
   shadowNormalBias: number;
   lightMargin: number;
+  shadowCasterDistance: number;
 }
 
 interface Cascade {
@@ -40,6 +41,7 @@ const defaultConfig: CSMConfig = {
   shadowBias: 0.002,
   shadowNormalBias: 0.02,
   lightMargin: 32,
+  shadowCasterDistance: 200,
 };
 
 export class CSMRenderer {
@@ -79,14 +81,13 @@ export class CSMRenderer {
     this.depthMaterial = new MeshDepthMaterial({
       depthPacking: RGBADepthPacking,
     });
-
     this.initCascades();
   }
 
   private initCascades() {
     const { cascades, shadowMapSize, maxShadowDistance } = this.config;
 
-    const lambda = 0.5;
+    const lambda = 2.0;
     const splits: number[] = [];
 
     for (let i = 0; i <= cascades; i++) {
@@ -96,12 +97,12 @@ export class CSMRenderer {
     }
 
     for (let i = 0; i < cascades; i++) {
-      const size = i < cascades - 1 ? shadowMapSize : shadowMapSize / 2;
+      const size = shadowMapSize;
 
       const renderTarget = new WebGLRenderTarget(size, size, {
         depthTexture: new DepthTexture(size, size),
       });
-      renderTarget.depthTexture.type = UnsignedShortType;
+      renderTarget.depthTexture.type = UnsignedIntType;
 
       const camera = new OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
 
@@ -141,7 +142,7 @@ export class CSMRenderer {
     }
 
     if (index === 0) {
-      return cameraMovement > 0.3;
+      return true;
     }
 
     if (index === 1) {
@@ -205,7 +206,7 @@ export class CSMRenderer {
         mainCamera,
         effectivePosition,
         prevSplit,
-        this.cascades[i].split
+        this.cascades[i].split,
       );
       prevSplit = this.cascades[i].split;
       this.cascadeDirty[i] = false;
@@ -218,7 +219,7 @@ export class CSMRenderer {
     mainCamera: Camera,
     playerPosition: Vector3,
     _nearSplit: number,
-    farSplit: number
+    farSplit: number,
   ) {
     const cascade = this.cascades[index];
     const { lightMargin } = this.config;
@@ -226,6 +227,7 @@ export class CSMRenderer {
     this.frustumCenter.set(0, 0, 0);
 
     const far = farSplit;
+    const yScale = 0.3 + 0.7 * (index / (this.cascades.length - 1));
 
     mainCamera.getWorldDirection(this.frustumCameraDir);
 
@@ -236,7 +238,7 @@ export class CSMRenderer {
           const corner = this.cornerPool[cornerIdx++];
           corner.copy(playerPosition);
           corner.x += x * far;
-          corner.y += y * far * 0.3;
+          corner.y += y * far * yScale;
           corner.z += z * far;
           this.frustumCenter.add(corner);
         }
@@ -249,7 +251,7 @@ export class CSMRenderer {
     for (let i = 0; i < 8; i++) {
       radius = Math.max(
         radius,
-        this.cornerPool[i].distanceTo(this.frustumCenter)
+        this.cornerPool[i].distanceTo(this.frustumCenter),
       );
     }
     radius = Math.ceil(radius * 16) / 16;
@@ -266,7 +268,7 @@ export class CSMRenderer {
     this.lightViewMatrix.lookAt(
       this.tempLookAtTarget,
       this.frustumCenter,
-      this.frustumUp
+      this.frustumUp,
     );
     this.lightSpaceCenter
       .copy(this.frustumCenter)
@@ -280,9 +282,12 @@ export class CSMRenderer {
       .copy(this.lightSpaceCenter)
       .applyMatrix4(this.lightViewMatrixInverse);
 
+    const offset = radius + lightMargin;
+    const casterDepth = Math.max(offset, this.config.shadowCasterDistance);
+
     cascade.camera.position
       .copy(this.frustumCenter)
-      .addScaledVector(this.lightDirection, radius + lightMargin);
+      .addScaledVector(this.lightDirection, offset);
     cascade.camera.lookAt(this.frustumCenter);
     cascade.camera.up.copy(this.frustumUp);
     cascade.camera.updateMatrixWorld();
@@ -292,7 +297,7 @@ export class CSMRenderer {
     cascade.camera.top = radius;
     cascade.camera.bottom = -radius;
     cascade.camera.near = 0.1;
-    cascade.camera.far = radius * 2 + lightMargin * 2;
+    cascade.camera.far = offset + casterDepth;
     cascade.camera.updateProjectionMatrix();
 
     cascade.matrix.copy(cascade.camera.projectionMatrix);
@@ -321,7 +326,7 @@ export class CSMRenderer {
     scene: Scene,
     entities?: Object3D[],
     maxEntityShadowDistance = 32,
-    instancePools?: Group[]
+    instancePools?: Group[],
   ) {
     const anyNeedsRender = this.cascadeNeedsRender.some((v) => v);
     if (!anyNeedsRender) {
@@ -335,6 +340,23 @@ export class CSMRenderer {
       if (object.visible) {
         hiddenObjects.push({ object, visible: true });
         object.visible = false;
+      }
+    }
+
+    if (entities) {
+      for (const entity of entities) {
+        entity.traverse((child) => {
+          if (
+            child !== entity &&
+            child.visible &&
+            "material" in child &&
+            (child as { material: { userData?: { skipShadow?: boolean } } })
+              .material?.userData?.skipShadow === true
+          ) {
+            hiddenObjects.push({ object: child, visible: true });
+            child.visible = false;
+          }
+        });
       }
     }
 
@@ -370,7 +392,29 @@ export class CSMRenderer {
       renderer.setRenderTarget(cascade.renderTarget);
       renderer.clear();
 
+      const hiddenEntities: { object: Object3D; visible: boolean }[] = [];
+      if (i >= 2 && entities) {
+        for (const entity of entities) {
+          if (entity.visible) {
+            hiddenEntities.push({ object: entity, visible: true });
+            entity.visible = false;
+          }
+        }
+      }
+      if (i >= 2 && instancePools) {
+        for (const pool of instancePools) {
+          if (pool.visible) {
+            hiddenEntities.push({ object: pool, visible: true });
+            pool.visible = false;
+          }
+        }
+      }
+
       renderer.render(scene, cascade.camera);
+
+      for (const { object, visible } of hiddenEntities) {
+        object.visible = visible;
+      }
 
       if (
         this.shouldRenderEntityShadows &&
@@ -391,7 +435,7 @@ export class CSMRenderer {
         for (const entity of entities) {
           if (entity.userData.castsShadow === false) continue;
           const distSq = entity.position.distanceToSquared(
-            this.lastCameraPosition
+            this.lastCameraPosition,
           );
           if (distSq >= maxDistSq) continue;
           if (!this.cascadeFrustum.containsPoint(entity.position)) continue;
@@ -434,7 +478,7 @@ export class CSMRenderer {
 
   markCascadesForEntityRender() {
     this.entityShadowFrameCounter++;
-    this.shouldRenderEntityShadows = this.entityShadowFrameCounter % 3 === 0;
+    this.shouldRenderEntityShadows = this.entityShadowFrameCounter % 1 === 0;
     if (!this.shouldRenderEntityShadows) {
       return;
     }

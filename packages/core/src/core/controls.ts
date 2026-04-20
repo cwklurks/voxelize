@@ -4,7 +4,7 @@ import { AABB } from "@voxelize/aabb";
 import { RigidBody } from "@voxelize/physics-engine";
 import { MessageProtocol } from "@voxelize/protocol";
 import {
-  Clock,
+  Timer,
   Euler,
   Group,
   PerspectiveCamera,
@@ -255,6 +255,11 @@ export type RigidControlsOptions = {
    * How tall a client can step up. Defaults to `0.5`.
    */
   stepHeight: number;
+
+  /**
+   * The height of the client's avatar when crouching. Defaults to `bodyHeight * 0.83`.
+   */
+  crouchBodyHeight: number;
 };
 
 const defaultOptions: RigidControlsOptions = {
@@ -294,6 +299,8 @@ const defaultOptions: RigidControlsOptions = {
   airJumps: 0,
 
   stepHeight: 0.5,
+
+  crouchBodyHeight: 1.29,
 };
 
 /**
@@ -432,10 +439,14 @@ export class RigidControls extends EventEmitter implements NetIntercept {
    */
   private justUnlocked = false;
 
+  private _crouching = false;
+
+  private _smoothedBodyHeight = -1;
+
   /**
    * An internal clock instance for calculating delta time.
    */
-  private clock = new Clock();
+  private timer = new Timer();
 
   /**
    * A list of packets that will be sent to the server.
@@ -468,7 +479,7 @@ export class RigidControls extends EventEmitter implements NetIntercept {
     camera: PerspectiveCamera,
     domElement: HTMLElement,
     world: World,
-    options: Partial<RigidControlsOptions> = {}
+    options: Partial<RigidControlsOptions> = {},
   ) {
     super();
 
@@ -513,11 +524,12 @@ export class RigidControls extends EventEmitter implements NetIntercept {
       stepHeight: this.options.stepHeight,
     });
 
+    this._smoothedBodyHeight = bodyHeight;
     this.reset();
   }
 
   onMessage = (
-    message: MessageProtocol<any, any, any, [number, number, number]>
+    message: MessageProtocol<any, any, any, [number, number, number]>,
   ) => {
     switch (message.type) {
       case "INIT": {
@@ -577,7 +589,8 @@ export class RigidControls extends EventEmitter implements NetIntercept {
    */
   update = () => {
     // Normalize the delta
-    const delta = Math.min(0.1, this.clock.getDelta());
+    this.timer.update();
+    const delta = Math.min(0.1, this.timer.getDelta());
 
     this.object.quaternion.slerp(this.quaternion, this.options.rotationLerp);
     this.object.position.lerp(this.newPosition, this.options.positionLerp);
@@ -594,6 +607,7 @@ export class RigidControls extends EventEmitter implements NetIntercept {
       const cameraPosition = this.object.position.toArray();
 
       this.character.set(cameraPosition, [dx, dy, dz]);
+      this.character.setCrouching(this._crouching);
       this.character.update();
     }
 
@@ -631,11 +645,11 @@ export class RigidControls extends EventEmitter implements NetIntercept {
     this.domElement.addEventListener("mousemove", mouseMoveHandler);
     this.domElement.ownerDocument.addEventListener(
       "pointerlockchange",
-      pointerLockChangeHandler
+      pointerLockChangeHandler,
     );
     this.domElement.ownerDocument.addEventListener(
       "pointerlockerror",
-      pointerLockErrorHandler
+      pointerLockErrorHandler,
     );
     this.domElement.addEventListener("click", documentClickHandler);
 
@@ -643,11 +657,11 @@ export class RigidControls extends EventEmitter implements NetIntercept {
       this.domElement.removeEventListener("mousemove", mouseMoveHandler);
       this.domElement.ownerDocument.removeEventListener(
         "pointerlockchange",
-        pointerLockChangeHandler
+        pointerLockChangeHandler,
       );
       this.domElement.ownerDocument.removeEventListener(
         "pointerlockerror",
-        pointerLockErrorHandler
+        pointerLockErrorHandler,
       );
       this.domElement.removeEventListener("click", documentClickHandler);
     });
@@ -675,8 +689,8 @@ export class RigidControls extends EventEmitter implements NetIntercept {
             identifier: RigidControls.INPUT_IDENTIFIER,
             occasion: "keydown",
             checkType: "code",
-          }
-        )
+          },
+        ),
       );
 
       unbinds.push(
@@ -691,8 +705,8 @@ export class RigidControls extends EventEmitter implements NetIntercept {
             identifier: RigidControls.INPUT_IDENTIFIER,
             occasion: "keyup",
             checkType: "code",
-          }
-        )
+          },
+        ),
       );
     });
 
@@ -780,7 +794,7 @@ export class RigidControls extends EventEmitter implements NetIntercept {
 
     const [cx, cz] = ChunkUtils.mapVoxelToChunk(
       [vx, 0, vz],
-      this.world.options.chunkSize
+      this.world.options.chunkSize,
     );
     const chunk = this.world.getChunkByCoords(cx, cz);
     const teleport = () => {
@@ -808,6 +822,38 @@ export class RigidControls extends EventEmitter implements NetIntercept {
     this.object.lookAt(vec);
   };
 
+  setDirection = (dx: number, dy: number, dz: number) => {
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (len === 0) return;
+    dx /= len;
+    dy /= len;
+    dz /= len;
+
+    const pitch = Math.asin(Math.max(-1, Math.min(1, dy)));
+    const yaw = Math.atan2(-dx, -dz);
+
+    this.euler.set(pitch, yaw, 0, "YXZ");
+    this.quaternion.setFromEuler(this.euler);
+    this.object.quaternion.copy(this.quaternion);
+  };
+
+  teleportToExact = (x: number, y: number, z: number) => {
+    this.newPosition.set(x, y, z);
+    this.object.position.set(x, y, z);
+
+    if (this.body) {
+      const { eyeHeight, bodyHeight } = this.options;
+      const effectiveHeight =
+        this._smoothedBodyHeight < 0 ? bodyHeight : this._smoothedBodyHeight;
+      const bodyY = y - effectiveHeight * (eyeHeight - 0.5);
+      this.body.resting = [0, 0, 0];
+      this.body.velocity = [0, 0, 0];
+      this.body.forces = [0, 0, 0];
+      this.body.impulses = [0, 0, 0];
+      this.body.setPosition([x, bodyY, z]);
+    }
+  };
+
   /**
    * Reset all of the control's movements.
    */
@@ -829,7 +875,13 @@ export class RigidControls extends EventEmitter implements NetIntercept {
   toggleGhostMode = () => {
     const { aabb } = this.body;
     const [px, py, pz] = this.body.getPosition();
-    const { bodyWidth, bodyHeight, bodyDepth } = this.options;
+    const { bodyWidth, bodyHeight, bodyDepth, crouchBodyHeight } = this.options;
+
+    if (this._crouching) {
+      const heightDiff = bodyHeight - crouchBodyHeight;
+      aabb.maxY += heightDiff;
+    }
+    this._crouching = false;
 
     if (this.ghostMode) {
       aabb.minX = px - bodyWidth / 2;
@@ -881,8 +933,8 @@ export class RigidControls extends EventEmitter implements NetIntercept {
       new Vector3(
         this.options.initialDirection[0],
         this.options.initialDirection[1],
-        this.options.initialDirection[2]
-      ).normalize()
+        this.options.initialDirection[2],
+      ).normalize(),
     );
 
     this.object.rotation.set(0, 0, 0);
@@ -929,19 +981,22 @@ export class RigidControls extends EventEmitter implements NetIntercept {
       return;
     }
 
-    // Change lerp factors to one.
     character.options.positionLerp = newLerpFactor;
-    // character.options.rotationLerp = newLerpFactor;
+
+    const crouchRatio = this.options.crouchBodyHeight / this.options.bodyHeight;
 
     this.options.bodyHeight = character.totalHeight;
     this.options.bodyWidth = character.body.width;
     this.options.bodyDepth = character.body.depth;
     this.options.eyeHeight = character.eyeHeight / character.totalHeight;
+    this.options.crouchBodyHeight = character.totalHeight * crouchRatio;
 
     this.body.aabb.maxX = this.body.aabb.minX + this.options.bodyWidth;
     this.body.aabb.maxY = this.body.aabb.minY + this.options.bodyHeight;
     this.body.aabb.maxZ = this.body.aabb.minZ + this.options.bodyDepth;
 
+    this._smoothedBodyHeight = this.options.bodyHeight;
+    this._crouching = false;
     this.character = character;
   };
 
@@ -982,6 +1037,10 @@ export class RigidControls extends EventEmitter implements NetIntercept {
    */
   get flyMode() {
     return this.body.gravityMultiplier === 0 && !this.ghostMode;
+  }
+
+  get isCrouching() {
+    return this._crouching;
   }
 
   /**
@@ -1298,9 +1357,84 @@ export class RigidControls extends EventEmitter implements NetIntercept {
       }
     }
 
+    this.updateCrouchAABB();
+
     const [x, y, z] = this.body.getPosition();
-    const { eyeHeight, bodyHeight } = this.options;
-    this.newPosition.set(x, y + bodyHeight * (eyeHeight - 0.5), z);
+    const targetHeight = this._crouching
+      ? this.options.crouchBodyHeight
+      : this.options.bodyHeight;
+    if (this._smoothedBodyHeight < 0) {
+      this._smoothedBodyHeight = targetHeight;
+    } else {
+      this._smoothedBodyHeight +=
+        (targetHeight - this._smoothedBodyHeight) * 0.25;
+    }
+    const { eyeHeight } = this.options;
+    this.newPosition.set(
+      x,
+      y + this._smoothedBodyHeight * (eyeHeight - 0.5),
+      z,
+    );
+  };
+
+  private updateCrouchAABB = () => {
+    if (this.ghostMode) {
+      this._crouching = false;
+      return;
+    }
+
+    if (this.body.gravityMultiplier === 0) {
+      if (this._crouching) {
+        const heightDiff =
+          this.options.bodyHeight - this.options.crouchBodyHeight;
+        this.body.aabb.maxY += heightDiff;
+        this._crouching = false;
+      }
+      return;
+    }
+
+    const wantsCrouch = this.state.crouching;
+
+    if (wantsCrouch && !this._crouching) {
+      const heightDiff =
+        this.options.bodyHeight - this.options.crouchBodyHeight;
+      this.body.aabb.maxY -= heightDiff;
+      this._crouching = true;
+    } else if (!wantsCrouch && this._crouching) {
+      if (this.canUncrouch()) {
+        const heightDiff =
+          this.options.bodyHeight - this.options.crouchBodyHeight;
+        this.body.aabb.maxY += heightDiff;
+        this._crouching = false;
+      }
+    }
+  };
+
+  private canUncrouch = (): boolean => {
+    const { aabb } = this.body;
+    const { bodyHeight } = this.options;
+    const currentHeight = aabb.maxY - aabb.minY;
+    if (currentHeight >= bodyHeight) return true;
+
+    const newMaxY = aabb.minY + bodyHeight;
+    const minVx = Math.floor(aabb.minX + 0.001);
+    const maxVx = Math.floor(aabb.maxX - 0.001);
+    const minVz = Math.floor(aabb.minZ + 0.001);
+    const maxVz = Math.floor(aabb.maxZ - 0.001);
+    const startVy = Math.floor(aabb.maxY);
+    const endVy = Math.floor(newMaxY - 0.001);
+
+    for (let vy = startVy; vy <= endVy; vy++) {
+      for (let vx = minVx; vx <= maxVx; vx++) {
+        for (let vz = minVz; vz <= maxVz; vz++) {
+          const block = this.world.getBlockAt(vx, vy, vz);
+          if (block && !block.isEmpty && !block.isPassable) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
   };
 
   /**
@@ -1326,7 +1460,7 @@ export class RigidControls extends EventEmitter implements NetIntercept {
 
     this.euler.x = Math.max(
       PI_2 - this.options.maxPolarAngle,
-      Math.min(PI_2 - this.options.minPolarAngle, this.euler.x)
+      Math.min(PI_2 - this.options.minPolarAngle, this.euler.x),
     );
 
     this.quaternion.setFromEuler(this.euler);

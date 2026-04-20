@@ -98,7 +98,7 @@ vec4 unpackLight(int l) {
 ${SIMPLEX_NOISE_GLSL}
 
 #include <common>
-`
+`,
     )
     .replace(
       "#include <color_vertex>",
@@ -114,7 +114,7 @@ vIsFluid = float(isFluid);
 vIsGreedy = float(isGreedy);
 
 vLight = unpackLight(light & 0xFFFF);
-`
+`,
     )
     .replace(
       "#include <begin_vertex>",
@@ -132,7 +132,7 @@ if (shouldWave == 1) {
 
   transformed.y += wave1 + wave2 + wave3;
 }
-`
+`,
     )
     .replace(
       "#include <worldpos_vertex>",
@@ -144,7 +144,7 @@ vec4 worldPosition = vec4( transformed, 1.0 );
 worldPosition = modelMatrix * worldPosition;
 vWorldPosition = worldPosition;
 vWorldNormal = normalize(mat3(modelMatrix) * normal);
-`
+`,
     ),
   fragment: ShaderLib.basic.fragmentShader
     .replace(
@@ -155,6 +155,15 @@ uniform float uFogNear;
 uniform float uFogFar;
 uniform float uFogHeightOrigin;
 uniform float uFogHeightDensity;
+uniform vec3 uSkyFogTopColor;
+uniform vec3 uSkyFogMiddleColor;
+uniform vec3 uSkyFogBottomColor;
+uniform float uSkyFogOffset;
+uniform float uSkyFogVoidOffset;
+uniform float uSkyFogExponent;
+uniform float uSkyFogExponent2;
+uniform float uSkyFogDimension;
+uniform float uSkyFogStrength;
 uniform float uSunlightIntensity;
 uniform float uMinLightLevel;
 uniform float uBaseAmbient;
@@ -170,7 +179,7 @@ varying vec4 vWorldPosition;
 varying vec3 vWorldNormal;
 
 #include <common>
-`
+`,
     )
     .replace(
       "#include <map_fragment>",
@@ -229,7 +238,7 @@ varying vec3 vWorldNormal;
   
   diffuseColor *= sampledDiffuseColor;
 #endif
-`
+`,
     )
     .replace(
       "#include <envmap_fragment>",
@@ -249,7 +258,7 @@ outgoingLight.rgb *= combinedLight;
 
 float aoFactor = mix(vAO, 1.0, vIsFluid * 0.8);
 outgoingLight *= aoFactor;
-`
+`,
     )
     .replace(
       "#include <fog_fragment>",
@@ -261,8 +270,16 @@ outgoingLight *= aoFactor;
     float heightDistScale = smoothstep(uFogNear * 0.3, uFogFar * 0.6, depth);
     float fogFactor = max(distFog, heightFog * heightDistScale);
 
-    gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
-    `
+    vec3 fogRay = normalize(vWorldPosition.xyz - cameraPosition);
+    vec3 skyDomePos = cameraPosition + fogRay * uSkyFogDimension;
+    float sfH = normalize(skyDomePos + uSkyFogOffset).y;
+    float sfH2 = normalize(skyDomePos + uSkyFogVoidOffset).y;
+    vec3 skyColor = mix(uSkyFogMiddleColor, uSkyFogTopColor, max(pow(max(sfH, 0.0), uSkyFogExponent), 0.0));
+    skyColor = mix(skyColor, uSkyFogBottomColor, max(pow(max(-sfH2, 0.0), uSkyFogExponent2), 0.0));
+
+    vec3 fogTint = mix(uFogColor, skyColor, uSkyFogStrength);
+    gl_FragColor.rgb = mix(gl_FragColor.rgb, fogTint, fogFactor);
+    `,
     ),
 };
 
@@ -274,7 +291,7 @@ export const customShaders = {
       scale: number;
       rooted: boolean;
       yScale: number;
-    }> = {}
+    }> = {},
   ) {
     return createSwayShader(DEFAULT_CHUNK_SHADERS, options);
   },
@@ -286,7 +303,7 @@ export const customShaders = {
       scale: number;
       rooted: boolean;
       yScale: number;
-    }> = {}
+    }> = {},
   ) {
     return createSwayShader(SHADER_LIGHTING_CHUNK_SHADERS, options);
   },
@@ -298,7 +315,7 @@ export const customShaders = {
       scale: number;
       rooted: boolean;
       yScale: number;
-    }> = {}
+    }> = {},
   ) {
     return createSwayShader(SHADER_LIGHTING_CROSS_CHUNK_SHADERS, options);
   },
@@ -342,7 +359,7 @@ vec4 unpackLight(int l) {
 ${SIMPLEX_NOISE_GLSL}
 
 #include <common>
-`
+`,
     )
     .replace(
       "#include <color_vertex>",
@@ -357,7 +374,7 @@ vAO = uAOTable[ao] / 255.0;
 vIsFluid = float(isFluid);
 vIsGreedy = float(isGreedy);
 vLight = unpackLight(light & 0xFFFF);
-`
+`,
     )
     .replace(
       "#include <begin_vertex>",
@@ -375,7 +392,7 @@ if (shouldWave == 1) {
 
   transformed.y += wave1 + wave2 + wave3;
 }
-`
+`,
     )
     .replace(
       "#include <worldpos_vertex>",
@@ -398,7 +415,7 @@ vec4 offsetPosition = worldPosition + vec4(normalOffset, 0.0);
 vShadowCoord0 = uShadowMatrix0 * offsetPosition;
 vShadowCoord1 = uShadowMatrix1 * offsetPosition;
 vShadowCoord2 = uShadowMatrix2 * offsetPosition;
-`
+`,
     ),
   fragment: ShaderLib.basic.fragmentShader
     .replace(
@@ -409,6 +426,15 @@ uniform float uFogNear;
 uniform float uFogFar;
 uniform float uFogHeightOrigin;
 uniform float uFogHeightDensity;
+uniform vec3 uSkyFogTopColor;
+uniform vec3 uSkyFogMiddleColor;
+uniform vec3 uSkyFogBottomColor;
+uniform float uSkyFogOffset;
+uniform float uSkyFogVoidOffset;
+uniform float uSkyFogExponent;
+uniform float uSkyFogExponent2;
+uniform float uSkyFogDimension;
+uniform float uSkyFogStrength;
 uniform float uTime;
 uniform float uAtlasSize;
 uniform float uShowGreedyDebug;
@@ -437,6 +463,7 @@ uniform float uWaterLevel;
 
 uniform vec3 uSkyTopColor;
 uniform vec3 uSkyMiddleColor;
+uniform float uShadowDebugMode;
 
 varying float vAO;
 varying float vIsFluid;
@@ -450,6 +477,14 @@ varying vec4 vShadowCoord1;
 varying vec4 vShadowCoord2;
 
 ${SIMPLEX_NOISE_GLSL}
+
+float shadowMapEdgeFade(vec3 coord) {
+  float fadeWidth = 0.08;
+  float fx = smoothstep(0.0, fadeWidth, coord.x) * smoothstep(0.0, fadeWidth, 1.0 - coord.x);
+  float fy = smoothstep(0.0, fadeWidth, coord.y) * smoothstep(0.0, fadeWidth, 1.0 - coord.y);
+  return fx * fy;
+}
+
 
 float sampleShadowMapFast(sampler2D shadowMap, vec4 shadowCoord, float slopeBias) {
   vec3 coord = shadowCoord.xyz / shadowCoord.w;
@@ -468,7 +503,8 @@ float sampleShadowMapFast(sampler2D shadowMap, vec4 shadowCoord, float slopeBias
   shadow += (coord.z - bias > texture(shadowMap, coord.xy + texelSize * vec2(-1.0, 1.0)).r) ? 0.0 : 1.0;
   shadow += (coord.z - bias > texture(shadowMap, coord.xy + texelSize * vec2(1.0, 1.0)).r) ? 0.0 : 1.0;
 
-  return shadow / 5.0;
+  shadow /= 5.0;
+  return mix(1.0, shadow, shadowMapEdgeFade(coord));
 }
 
 const vec2 POISSON_DISK[8] = vec2[8](
@@ -493,41 +529,20 @@ float sampleShadowMap(sampler2D shadowMap, vec4 shadowCoord, float slopeBias) {
   float bias = uShadowBias + slopeBias;
   vec2 texelSize = vec2(1.0) / vec2(textureSize(shadowMap, 0));
 
-  float blockerSum = 0.0;
-  float blockerCount = 0.0;
-  float searchRadius = 3.0;
-  for (int i = 0; i < 4; i++) {
-    vec2 offset = POISSON_DISK[i * 2] * texelSize * searchRadius;
-    float sampleDepth = texture(shadowMap, coord.xy + offset).r;
-    if (sampleDepth < coord.z - bias) {
-      blockerSum += sampleDepth;
-      blockerCount += 1.0;
+  float shadow = 0.0;
+  float totalWeight = 0.0;
+  for (int x = -2; x <= 2; x++) {
+    for (int y = -2; y <= 2; y++) {
+      float weight = (3.0 - abs(float(x))) * (3.0 - abs(float(y)));
+      vec2 offset = vec2(float(x), float(y)) * texelSize;
+      float depth = texture(shadowMap, coord.xy + offset).r;
+      shadow += weight * ((coord.z - bias > depth) ? 0.0 : 1.0);
+      totalWeight += weight;
     }
   }
 
-  if (blockerCount < 0.5) {
-    return 1.0;
-  }
-
-  float avgBlockerDepth = blockerSum / blockerCount;
-  float penumbraSize = (coord.z - avgBlockerDepth) / avgBlockerDepth;
-  float filterRadius = clamp(penumbraSize * 2.0, 1.0, 3.0);
-
-  float spatialNoise = fract(sin(dot(coord.xy, vec2(12.9898, 78.233))) * 43758.5453);
-  float temporalOffset = fract(uTime * 6.18033988749895e-05);
-  float angle = (spatialNoise + temporalOffset) * 6.283185;
-  float s = sin(angle);
-  float c = cos(angle);
-  mat2 rotation = mat2(c, -s, s, c);
-
-  float shadow = (coord.z - bias > texture(shadowMap, coord.xy).r) ? 0.0 : 1.0;
-  for (int i = 0; i < 8; i++) {
-    vec2 offset = rotation * POISSON_DISK[i] * texelSize * filterRadius;
-    float depth = texture(shadowMap, coord.xy + offset).r;
-    shadow += (coord.z - bias > depth) ? 0.0 : 1.0;
-  }
-
-  return shadow / 9.0;
+  shadow /= totalWeight;
+  return mix(1.0, shadow, shadowMapEdgeFade(coord));
 }
 
 float getShadow() {
@@ -542,10 +557,10 @@ float getShadow() {
 
   float sunExposure = vLight.a;
   if (sunExposure < 0.05) {
-    return 1.0;
+    return mix(1.0, 0.0, uShadowStrength);
   }
 
-  float slopeBias = 0.005 * (1.0 - NdotL);
+  float slopeBias = max(0.005 * (1.0 - NdotL), 0.001);
   float blendRegion = 0.1;
 
   float rawShadow;
@@ -596,7 +611,7 @@ vec3 sampleLightVolume() {
 }
 
 #include <common>
-`
+`,
     )
     .replace(
       "#include <map_fragment>",
@@ -654,7 +669,7 @@ vec3 sampleLightVolume() {
   
   diffuseColor *= sampledDiffuseColor;
 #endif
-`
+`,
     )
     .replace(
       "#include <envmap_fragment>",
@@ -663,19 +678,21 @@ vec3 sampleLightVolume() {
 
 float shadow = getShadow();
 
-float NdotL = max(dot(vWorldNormal, uSunDirection), 0.0);
+float rawNdotL = dot(vWorldNormal, uSunDirection);
+float NdotL = max(rawNdotL * 0.85 + 0.15, 0.0);
 float sunExposure = vLight.a;
 
-vec3 sunContribution = uSunColor * NdotL * shadow * uSunlightIntensity;
+vec3 sunContribution = uSunColor * NdotL * shadow * uSunlightIntensity * sunExposure;
 
 vec3 cpuTorchLight = vLight.rgb;
 vec3 smoothTorch = cpuTorchLight * cpuTorchLight * (3.0 - 2.0 * cpuTorchLight);
 float torchBrightness = max(max(smoothTorch.r, smoothTorch.g), smoothTorch.b);
 vec3 torchLight = sampleLightVolume() + smoothTorch * 1.2;
 
-float ambientOcclusion = mix(0.5, 1.0, shadow);
-float inTunnel = step(sunExposure, 0.1);
-float tunnelDarkening = mix(1.0, mix(0.25, 1.0, sunExposure * 2.0), inTunnel);
+vec3 globalAmbient = vec3(0.04, 0.045, 0.06);
+
+float ambientOcclusion = mix(0.85, 1.0, shadow);
+float tunnelDarkening = sunExposure * sunExposure;
 
 float hemisphereBlend = vWorldNormal.y * 0.5 + 0.5;
 vec3 groundColor = uAmbientColor * 0.4;
@@ -686,13 +703,16 @@ float isBrightTex = smoothstep(0.75, 0.95, texLuma);
 
 float aoFactor = mix(vAO, 1.0, vIsFluid * 0.8);
 float torchDominance = torchBrightness / (torchBrightness + dot(sunContribution, vec3(0.33)) + 0.01);
-float torchAOReduction = torchDominance * 0.3;
-float enhancedAO = mix(aoFactor, aoFactor * aoFactor, isBrightTex * 0.5);
-enhancedAO = mix(enhancedAO, 1.0, torchAOReduction);
+float torchAOReduction = torchDominance * 0.08;
+float enhancedAO = mix(aoFactor, 1.0, torchAOReduction);
 
 vec3 sunTotal = skyAmbient * ambientOcclusion * tunnelDarkening;
 vec3 reducedSun = sunContribution * mix(1.0, 0.7, isBrightTex);
 sunTotal += reducedSun;
+
+vec3 bounceLight = uAmbientColor * 0.15 * (1.0 - shadow) * sunExposure * uSunlightIntensity;
+sunTotal += bounceLight;
+sunTotal += globalAmbient;
 
 vec3 totalLight = 1.0 - (1.0 - sunTotal) * (1.0 - torchLight);
 
@@ -791,7 +811,7 @@ if (vIsFluid > 0.5) {
   vec3 absorption = vec3(0.025, 0.012, 0.004);
   outgoingLight.rgb *= exp(-absorption * waterDepth * uWaterAbsorption);
 }
-`
+`,
     )
     .replace(
       "#include <fog_fragment>",
@@ -803,8 +823,45 @@ float heightFog = 1.0 - exp(-uFogHeightDensity * max(0.0, uFogHeightOrigin - vWo
 float heightDistScale = smoothstep(uFogNear * 0.3, uFogFar * 0.6, depth);
 float fogFactor = max(distFog, heightFog * heightDistScale);
 
-gl_FragColor.rgb = mix(gl_FragColor.rgb, uFogColor, fogFactor);
-`
+vec3 fogRay = normalize(vWorldPosition.xyz - cameraPosition);
+vec3 skyDomePos = cameraPosition + fogRay * uSkyFogDimension;
+float sfH = normalize(skyDomePos + uSkyFogOffset).y;
+float sfH2 = normalize(skyDomePos + uSkyFogVoidOffset).y;
+vec3 skyColor = mix(uSkyFogMiddleColor, uSkyFogTopColor, max(pow(max(sfH, 0.0), uSkyFogExponent), 0.0));
+skyColor = mix(skyColor, uSkyFogBottomColor, max(pow(max(-sfH2, 0.0), uSkyFogExponent2), 0.0));
+
+vec3 fogTint = mix(uFogColor, skyColor, uSkyFogStrength);
+gl_FragColor.rgb = mix(gl_FragColor.rgb, fogTint, fogFactor);
+
+if (uShadowDebugMode > 0.5) {
+  if (uShadowDebugMode < 1.5) {
+    gl_FragColor.rgb = vec3(shadow);
+  } else if (uShadowDebugMode < 2.5) {
+    float debugNdotL = max(dot(vWorldNormal, uSunDirection), 0.0);
+    gl_FragColor.rgb = vec3(debugNdotL);
+  } else if (uShadowDebugMode < 3.5) {
+    gl_FragColor.rgb = vec3(vAO);
+  } else if (uShadowDebugMode < 4.5) {
+    if (vViewDepth < uCascadeSplit0) {
+      gl_FragColor.rgb = vec3(1.0, 0.0, 0.0);
+    } else if (vViewDepth < uCascadeSplit1) {
+      gl_FragColor.rgb = vec3(0.0, 1.0, 0.0);
+    } else if (vViewDepth < uCascadeSplit2) {
+      gl_FragColor.rgb = vec3(0.0, 0.0, 1.0);
+    } else {
+      gl_FragColor.rgb = vec3(1.0, 1.0, 0.0);
+    }
+  } else if (uShadowDebugMode < 5.5) {
+    float debugNdotL2 = dot(vWorldNormal, uSunDirection);
+    float debugSlopeBias = max(0.005 * (1.0 - debugNdotL2), 0.001);
+    gl_FragColor.rgb = vec3(debugSlopeBias * 100.0);
+  } else if (uShadowDebugMode < 6.5) {
+    gl_FragColor.rgb = vec3(sunExposure);
+  } else if (uShadowDebugMode < 7.5) {
+    gl_FragColor.rgb = vec3(tunnelDarkening);
+  }
+}
+`,
     ),
 };
 
@@ -818,7 +875,7 @@ float sunExposure = vLight.a;
 vec3 sunContribution = uSunColor * NdotL * shadow * uSunlightIntensity;`,
       `float sunExposure = vLight.a;
 
-vec3 sunContribution = vec3(sunExposure * sunExposure * uSunlightIntensity);`
+vec3 sunContribution = vec3(sunExposure * sunExposure * uSunlightIntensity);`,
     )
     .replace(
       `float getShadow() {
@@ -830,7 +887,7 @@ vec3 sunContribution = vec3(sunExposure * sunExposure * uSunlightIntensity);`
   float NdotL = 0.5;
   if (false) {
     return mix(1.0, 0.0, uShadowStrength);
-  }`
+  }`,
     )
     .replace(`if (vIsFluid > 0.5) {`, `if (false) {`),
 };
@@ -843,7 +900,7 @@ export function createSwayShader(
     scale: number;
     rooted: boolean;
     yScale: number;
-  }> = {}
+  }> = {},
 ) {
   const { speed, amplitude, rooted, scale, yScale } = {
     speed: 1,
@@ -864,10 +921,10 @@ float swayNoise = snoise(vec3(
   position.z * swayScale + windOffset.y
 ));
 transformed.x += rootScale * ${scale.toFixed(
-    2
+    2,
   )} * swayNoise * 2.0 * ${amplitude.toFixed(2)};
 transformed.z += rootScale * ${scale.toFixed(
-    2
+    2,
   )} * swayNoise * ${amplitude.toFixed(2)} * uWindSpeed * 0.5;
 `;
 
@@ -876,7 +933,7 @@ transformed.z += rootScale * ${scale.toFixed(
   if (!vertexShader.includes("snoise")) {
     vertexShader = vertexShader.replace(
       "#include <common>",
-      `${SIMPLEX_NOISE_GLSL}\n#include <common>`
+      `${SIMPLEX_NOISE_GLSL}\n#include <common>`,
     );
   }
 
@@ -885,13 +942,13 @@ transformed.z += rootScale * ${scale.toFixed(
       "#include <begin_vertex>",
       `
 vec3 transformed = vec3(position);
-${swayCode}`
+${swayCode}`,
     );
   } else if (vertexShader.includes("vec3 transformed = vec3(position);")) {
     vertexShader = vertexShader.replace(
       "vec3 transformed = vec3(position);",
       `vec3 transformed = vec3(position);
-${swayCode}`
+${swayCode}`,
     );
   }
 

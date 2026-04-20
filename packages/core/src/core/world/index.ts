@@ -12,11 +12,12 @@ import {
 } from "@voxelize/protocol";
 import { raycast } from "@voxelize/raycast";
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
   Camera,
   CanvasTexture,
-  Clock,
+  Timer,
   Color,
   DoubleSide,
   Float32BufferAttribute,
@@ -30,6 +31,7 @@ import {
   Scene,
   ShaderLib,
   ShaderMaterial,
+  Sphere,
   Texture,
   MathUtils as ThreeMathUtils,
   Uniform,
@@ -67,6 +69,53 @@ import {
   formatSuggestion,
 } from "../../utils";
 
+function computeNormalsFromBuffers(
+  positions: ArrayLike<number>,
+  indices: ArrayLike<number>,
+): Float32Array {
+  const normals = new Float32Array(positions.length);
+  for (let i = 0; i < indices.length; i += 3) {
+    const ia = indices[i] * 3;
+    const ib = indices[i + 1] * 3;
+    const ic = indices[i + 2] * 3;
+    const e1x = positions[ib] - positions[ia];
+    const e1y = positions[ib + 1] - positions[ia + 1];
+    const e1z = positions[ib + 2] - positions[ia + 2];
+    const e2x = positions[ic] - positions[ia];
+    const e2y = positions[ic + 1] - positions[ia + 1];
+    const e2z = positions[ic + 2] - positions[ia + 2];
+    let nx = e1y * e2z - e1z * e2y;
+    let ny = e1z * e2x - e1x * e2z;
+    let nz = e1x * e2y - e1y * e2x;
+    const len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (len > 0) {
+      nx /= len;
+      ny /= len;
+      nz /= len;
+    }
+    normals[ia] = nx;
+    normals[ia + 1] = ny;
+    normals[ia + 2] = nz;
+    normals[ib] = nx;
+    normals[ib + 1] = ny;
+    normals[ib + 2] = nz;
+    normals[ic] = nx;
+    normals[ic + 1] = ny;
+    normals[ic + 2] = nz;
+  }
+  return normals;
+}
+
+function computeFlatNormals(geometry: BufferGeometry) {
+  const pos = (geometry.getAttribute("position") as BufferAttribute).array;
+  const idx = geometry.getIndex();
+  if (!idx || idx.count < 3) return;
+  geometry.setAttribute(
+    "normal",
+    new BufferAttribute(computeNormalsFromBuffers(pos, idx.array), 3),
+  );
+}
+
 import {
   Block,
   BlockDynamicPattern,
@@ -79,6 +128,7 @@ import { Chunk } from "./chunk";
 import { ChunkRenderer } from "./chunk-renderer";
 import { Clouds, CloudsOptions } from "./clouds";
 import { CSMRenderer } from "./csm-renderer";
+import { ItemDef, ItemRegistry } from "./items";
 import { LightSourceRegistry } from "./light-registry";
 import { LightVolume } from "./light-volume";
 import { Loader } from "./loader";
@@ -100,6 +150,7 @@ export * from "./chunk-renderer";
 export * from "./clouds";
 export * from "./csm-renderer";
 export * from "./entity-shadow-uniforms";
+export * from "./items";
 export * from "./light-registry";
 export * from "./light-volume";
 export * from "./loader";
@@ -180,7 +231,7 @@ export type BlockEntityUpdateData<T> = {
 };
 
 export type BlockEntityUpdateListener<T> = (
-  args: BlockEntityUpdateData<T>
+  args: BlockEntityUpdateData<T>,
 ) => void;
 
 export type VoxelDelta = {
@@ -275,6 +326,8 @@ const VOXEL_NEIGHBORS = [
   [0, 1, 0],
   [0, -1, 0],
 ];
+
+const SHARED_OPAQUE_MATERIAL_KEY = "shared-opaque";
 
 /**
  * Custom shader material for chunks, simply a `ShaderMaterial` from ThreeJS with a map texture. Keep in mind that
@@ -418,10 +471,19 @@ export type WorldClientOptions = {
    * Defaults to `false`.
    */
   shaderBasedLighting: boolean;
+
+  /**
+   * Ratio of render radius beyond which plant meshes are hidden.
+   * Plant meshes in chunks farther than `plantRenderRatio * renderRadius` chunks
+   * from the player are set invisible to reduce draw calls.
+   * Set to `1` to disable (show plants at full render distance).
+   * Defaults to `0.5`.
+   */
+  plantRenderRatio: number;
 };
 
 const defaultOptions: WorldClientOptions = {
-  maxChunkRequestsPerUpdate: 16,
+  maxChunkRequestsPerUpdate: 12,
   maxProcessesPerUpdate: 4,
   maxUpdatesPerUpdate: 1000,
   maxLightsUpdateTime: 5, // ms
@@ -446,6 +508,7 @@ const defaultOptions: WorldClientOptions = {
   deltaRetentionTime: 5000,
   mergeChunkGeometries: false,
   shaderBasedLighting: false,
+  plantRenderRatio: 0.5,
 };
 
 /**
@@ -586,6 +649,11 @@ export class World<T = any> extends Scene implements NetIntercept {
   public registry: Registry;
 
   /**
+   * The item registry that holds all item definitions and provides utility methods for item operations.
+   */
+  public items: ItemRegistry;
+
+  /**
    * An asset loader to load in things like textures, images, GIFs and audio buffers.
    */
   public loader: Loader;
@@ -639,6 +707,20 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public lightRegistry: LightSourceRegistry | null = null;
 
+  private aabbOverrides = new Map<string, AABB[]>();
+
+  setAABBOverride = (voxel: Coords3, aabbs: AABB[]) => {
+    this.aabbOverrides.set(ChunkUtils.getVoxelName(voxel), aabbs);
+  };
+
+  removeAABBOverride = (voxel: Coords3) => {
+    this.aabbOverrides.delete(ChunkUtils.getVoxelName(voxel));
+  };
+
+  getAABBOverride = (voxel: Coords3): AABB[] | undefined => {
+    return this.aabbOverrides.get(ChunkUtils.getVoxelName(voxel));
+  };
+
   /**
    * Whether or not this world is connected to the server and initialized with data from the server.
    */
@@ -669,7 +751,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   /**
    * The internal clock.
    */
-  private clock = new Clock();
+  private timer = new Timer();
 
   /**
    * A map of initialize listeners on chunks.
@@ -698,6 +780,8 @@ export class World<T = any> extends Scene implements NetIntercept {
   private initialData: any = null;
   private initialEntities: any = null;
 
+  public extraInitData: Record<string, unknown> = {};
+
   /**
    * The internal time in seconds.
    */
@@ -713,8 +797,11 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private _deleteRadius = 0;
 
+  private _plantBlockIds = new Set<number>();
+  private _lastCenterChunk: Coords2 = [0, 0];
+
   private meshWorkerPool = new WorkerPool(MeshWorker, {
-    maxWorker: navigator.hardwareConcurrency ?? 4,
+    maxWorker: Math.min(navigator.hardwareConcurrency ?? 4, 4),
     name: "mesh-worker",
   });
 
@@ -738,9 +825,9 @@ export class World<T = any> extends Scene implements NetIntercept {
   private static readonly warmColor = new Color(1.0, 0.95, 0.9);
   private static readonly coolColor = new Color(0.9, 0.95, 1.0);
   private static readonly nightColor = new Color(0.15, 0.18, 0.25);
-  private static readonly fogWarmTint = new Color(0.95, 0.88, 0.75);
+
   private static readonly dayAmbient = new Color(0.42, 0.42, 0.43);
-  private static readonly nightAmbient = new Color(0.08, 0.1, 0.15);
+  private static readonly nightAmbient = new Color(0.12, 0.15, 0.22);
   private lightJobsCompleteResolvers: (() => void)[] = [];
   private activeLightBatch: LightBatch | null = null;
 
@@ -798,12 +885,11 @@ export class World<T = any> extends Scene implements NetIntercept {
     }, 1000) as unknown as number;
   }
 
-  async meshChunkLocally(
+  private async dispatchMeshWorker(
     cx: number,
     cz: number,
     level: number,
-    generation?: number
-  ) {
+  ): Promise<GeometryProtocol[] | null> {
     if (
       !this.options.shaderBasedLighting &&
       (this.lightJobQueue.length > 0 || this.activeLightBatch !== null)
@@ -824,17 +910,17 @@ export class World<T = any> extends Scene implements NetIntercept {
     ];
 
     const chunks = neighbors.map(([dx, dz]) =>
-      this.getChunkByCoords(cx + dx, cz + dz)
+      this.getChunkByCoords(cx + dx, cz + dz),
     );
 
     const centerChunk = chunks[4];
     if (!centerChunk) {
-      return;
+      return null;
     }
 
     const { min, max } = centerChunk;
     const heightPerSubChunk = Math.floor(
-      this.options.maxHeight / this.options.subChunks
+      this.options.maxHeight / this.options.subChunks,
     );
     const subChunkMin = [min[0], heightPerSubChunk * level, min[2]];
     const subChunkMax = [max[0], heightPerSubChunk * (level + 1), max[2]];
@@ -863,7 +949,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const name = ChunkUtils.getChunkName([cx, cz]);
     if (this.chunkPipeline.isInStage(name, "processing")) {
-      return;
+      return null;
     }
 
     const { geometries } = await new Promise<{
@@ -877,9 +963,19 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
 
     if (this.chunkPipeline.isInStage(name, "processing")) {
-      return;
+      return null;
     }
 
+    return geometries;
+  }
+
+  private applyMeshResult(
+    cx: number,
+    cz: number,
+    level: number,
+    geometries: GeometryProtocol[],
+    generation?: number,
+  ) {
     const key = MeshPipeline.makeKey(cx, cz, level);
     const accepted =
       generation === undefined ||
@@ -915,6 +1011,17 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
   }
 
+  async meshChunkLocally(
+    cx: number,
+    cz: number,
+    level: number,
+    generation?: number,
+  ) {
+    const geometries = await this.dispatchMeshWorker(cx, cz, level);
+    if (!geometries) return;
+    this.applyMeshResult(cx, cz, level, geometries, generation);
+  }
+
   /**
    * Apply a texture to a face or faces of a block. This will automatically load the image from the source
    * and draw it onto the block's texture atlas.
@@ -930,7 +1037,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   applyBlockTexture(
     idOrName: number | string,
     faceNames: string | string[],
-    source: string | Color | HTMLImageElement | Texture
+    source: string | Color | HTMLImageElement | Texture,
   ) {
     this.checkIsInitialized("apply block texture", false);
 
@@ -957,7 +1064,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         this.applyBlockTexture(
           idOrName,
           filteredFaces.map((f) => f.name),
-          data
+          data,
         );
       });
       return;
@@ -987,7 +1094,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           mat.map.needsUpdate = true;
           mat.needsUpdate = true;
         } else if (ThreeUtils.isColor(data)) {
-          const canvas = mat.map.image;
+          const canvas = mat.map.image as HTMLCanvasElement;
           canvas.width = 1;
           canvas.height = 1;
           const ctx = canvas.getContext("2d");
@@ -998,7 +1105,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           mat.needsUpdate = true;
         } else {
           throw new Error(
-            `Cannot apply texture to face "${face.name}" on block "${block.name}" because the source is not an image or a color.`
+            `Cannot apply texture to face "${face.name}" on block "${block.name}" because the source is not an image or a color.`,
           );
         }
 
@@ -1017,7 +1124,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   getIsolatedBlockMaterialAt(
     voxel: Coords3,
     faceName: string,
-    defaultDimension?: number
+    defaultDimension?: number,
   ) {
     const block = this.getBlockAt(...voxel);
     const idOrName = block.id;
@@ -1025,9 +1132,9 @@ export class World<T = any> extends Scene implements NetIntercept {
       idOrName,
       faceName,
       AtlasTexture.makeUnknownTexture(
-        defaultDimension ?? this.options.textureUnitDimension
+        defaultDimension ?? this.options.textureUnitDimension,
       ),
-      voxel
+      voxel,
     );
   }
 
@@ -1035,15 +1142,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     blockId: number,
     position: Coords3,
     faceName: string,
-    defaultDimension?: number
+    defaultDimension?: number,
   ) {
     return this.applyBlockTextureAt(
       blockId,
       faceName,
       AtlasTexture.makeUnknownTexture(
-        defaultDimension ?? this.options.textureUnitDimension
+        defaultDimension ?? this.options.textureUnitDimension,
       ),
-      position
+      position,
     );
   }
 
@@ -1051,21 +1158,21 @@ export class World<T = any> extends Scene implements NetIntercept {
     idOrName: number | string,
     faceName: string,
     source: string | Color | HTMLImageElement | Texture,
-    voxel: Coords3
+    voxel: Coords3,
   ) {
     const block = this.getBlockOf(idOrName);
     const faces = this.getBlockFacesByFaceNames(block.id, faceName);
 
     if (!faces || faces.length !== 1) {
       throw new Error(
-        `Face(s) "${faceName}" does not exist on block "${block.name}" or there are multiple faces with the same name.`
+        `Face(s) "${faceName}" does not exist on block "${block.name}" or there are multiple faces with the same name.`,
       );
     }
 
     const [face] = faces;
     if (!face.isolated) {
       throw new Error(
-        `Cannot apply isolated texture to face "${face.name}" on block "${block.name}" because it is not isolated.`
+        `Cannot apply isolated texture to face "${face.name}" on block "${block.name}" because it is not isolated.`,
       );
     }
 
@@ -1157,18 +1264,18 @@ export class World<T = any> extends Scene implements NetIntercept {
       idOrName: number | string;
       faceNames: string | string[];
       source: string | Color;
-    }[]
+    }[],
   ) {
     return Promise.all(
       data.map(({ idOrName, faceNames, source }) =>
-        this.applyBlockTexture(idOrName, faceNames, source)
-      )
+        this.applyBlockTexture(idOrName, faceNames, source),
+      ),
     );
   }
 
   async applyTextureGroup(
     groupName: string,
-    source: string | Color | HTMLImageElement | Texture
+    source: string | Color | HTMLImageElement | Texture,
   ) {
     this.checkIsInitialized("apply texture group", false);
 
@@ -1196,12 +1303,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     const firstEntry = facesInGroup[0];
     const mat = this.getBlockFaceMaterial(
       firstEntry.blockId,
-      firstEntry.face.name
+      firstEntry.face.name,
     );
 
     if (!mat) {
       console.warn(
-        `No material found for texture group "${groupName}" (block ${firstEntry.blockId}, face ${firstEntry.face.name})`
+        `No material found for texture group "${groupName}" (block ${firstEntry.blockId}, face ${firstEntry.face.name})`,
       );
       return;
     }
@@ -1215,12 +1322,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     data: {
       groupName: string;
       source: string | Color | HTMLImageElement | Texture;
-    }[]
+    }[],
   ) {
     return Promise.all(
       data.map(({ groupName, source }) =>
-        this.applyTextureGroup(groupName, source)
-      )
+        this.applyTextureGroup(groupName, source),
+      ),
     );
   }
 
@@ -1237,7 +1344,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     idOrName: number | string,
     faceNames: string | string[],
     keyframes: [number, string | Color | HTMLImageElement][],
-    fadeFrames = 0
+    fadeFrames = 0,
   ) {
     this.checkIsInitialized("apply block animation", false);
 
@@ -1258,7 +1365,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const blockFaces = this.getBlockFacesByFaceNames(block.id, faceNames);
     if (!blockFaces) {
       throw new Error(
-        `Face(s) "${faceNames}" does not exist on block "${block.name}"`
+        `Face(s) "${faceNames}" does not exist on block "${block.name}"`,
       );
     }
 
@@ -1267,7 +1374,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       // If the block's material is not set up to an atlas texture, we need to set it up.
       if (!(mat.map instanceof AtlasTexture)) {
-        const { image } = mat.map;
+        const image = mat.map.image as HTMLCanvasElement | HTMLImageElement;
 
         if (image && image.width) {
           const atlas = new AtlasTexture(1, image.width);
@@ -1279,7 +1386,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           mat.needsUpdate = true;
         } else {
           throw new Error(
-            `Cannot animate face "${face.name}" on block "${block.name}" because it does not have a texture.`
+            `Cannot animate face "${face.name}" on block "${block.name}" because it does not have a texture.`,
           );
         }
       }
@@ -1288,7 +1395,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       (mat.map as AtlasTexture).registerAnimation(
         face.range,
         realKeyframes,
-        fadeFrames
+        fadeFrames,
       );
     });
   }
@@ -1306,13 +1413,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     idOrName: string,
     faceNames: string[] | string,
     source: string,
-    interval = 66.666667
+    interval = 66.666667,
   ) {
     this.checkIsInitialized("apply GIF animation", false);
 
     if (!source.endsWith(".gif")) {
       console.warn(
-        "There's a chance that this file isn't a GIF as it doesn't end with .gif"
+        "There's a chance that this file isn't a GIF as it doesn't end with .gif",
       );
     }
 
@@ -1320,7 +1427,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const images = await this.loader.loadGifImages(source);
 
     const keyframes = images.map(
-      (image) => [interval, image] as [number, HTMLImageElement]
+      (image) => [interval, image] as [number, HTMLImageElement],
     );
 
     await this.applyBlockFrames(idOrName, faceNames, keyframes);
@@ -1342,7 +1449,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       | {
           x: number;
           y: number;
-        }
+        },
   ) {
     this.checkIsInitialized("apply resolution", false);
 
@@ -1355,19 +1462,21 @@ export class World<T = any> extends Scene implements NetIntercept {
       throw new Error(
         `Face(s) "${faceNames.join(", ")}" does not exist on block "${
           block.name
-        }"`
+        }"`,
       );
     }
 
     for (const face of blockFaces) {
       if (!face.independent) {
         throw new Error(
-          `Cannot apply resolution to face "${face.name}" on block "${block.name}" because it is not independent.`
+          `Cannot apply resolution to face "${face.name}" on block "${block.name}" because it is not independent.`,
         );
       }
 
       const mat = this.getBlockFaceMaterial(block.id, face.name);
-      const canvas = mat.map.image ?? mat.map.source.data;
+      const canvas = (mat.map.image ?? mat.map.source.data) as
+        | HTMLCanvasElement
+        | HTMLImageElement;
 
       // Wait for the image to load.
       if (canvas instanceof HTMLImageElement) {
@@ -1385,7 +1494,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       if (!canvas) {
         throw new Error(
-          `Cannot apply resolution to face "${face.name}" on block "${block.name}" because it does not have or has not loaded a texture.`
+          `Cannot apply resolution to face "${face.name}" on block "${block.name}" because it does not have or has not loaded a texture.`,
         );
       }
 
@@ -1411,7 +1520,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         0,
         0,
         newXResolution,
-        newYResolution
+        newYResolution,
       );
 
       // Update the texture with the new image
@@ -1424,7 +1533,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   getBlockFacesByFaceNames(
     id: number,
     faceNames: string | string[] | RegExp,
-    warnUnknown = false
+    warnUnknown = false,
   ) {
     const block = this.getBlockOf(id);
     const allFaces = this.getAllBlockFaces(block);
@@ -1448,7 +1557,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           const suggestions = findSimilar(fn, uniqueFaceNames);
           const suggestionText = formatSuggestion(suggestions, uniqueFaceNames);
           console.warn(
-            `[Voxelize] Face "${fn}" not found on block "${block.name}".${suggestionText}`
+            `[Voxelize] Face "${fn}" not found on block "${block.name}".${suggestionText}`,
           );
         }
       }
@@ -1520,7 +1629,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.checkIsInitialized("get chunk by position", false);
     const coords = ChunkUtils.mapVoxelToChunk(
       [px | 0, py | 0, pz | 0],
-      this.options.chunkSize
+      this.options.chunkSize,
     );
     return this.getChunkByCoords(...coords);
   }
@@ -1582,7 +1691,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     px: number,
     py: number,
     pz: number,
-    rotation: BlockRotation
+    rotation: BlockRotation,
   ) {
     this.checkIsInitialized("set voxel rotation", false);
     const chunk = this.getChunkByPosition(px, py, pz);
@@ -1675,7 +1784,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     py: number,
     pz: number,
     level: number,
-    color: LightColor
+    color: LightColor,
   ) {
     this.checkIsInitialized("set torch light", false);
     const chunk = this.getChunkByPosition(px, py, pz);
@@ -1719,7 +1828,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const sunlightFactor = sunlightNorm ** 2 * sunlightIntensity.value;
     const s = Math.min(
       sunlightFactor + minLightLevel.value * sunlightNorm + baseAmbient.value,
-      1
+      1,
     );
 
     const torchR = Math.pow(red / this.options.maxLightLevel, 2);
@@ -1730,7 +1839,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     return new Color(
       s + torchR * torchAttenuation,
       s + torchG * torchAttenuation,
-      s + torchB * torchAttenuation
+      s + torchB * torchAttenuation,
     );
   }
 
@@ -1845,7 +1954,24 @@ export class World<T = any> extends Scene implements NetIntercept {
     return this.blockEntitiesMap.get(voxelName)?.data || null;
   }
 
-  setBlockEntityDataAt(px: number, py: number, pz: number, data: T) {
+  getBlockEntityIdAt(px: number, py: number, pz: number): string | null {
+    this.checkIsInitialized("get block entity id", false);
+
+    const vx = Math.floor(px);
+    const vy = Math.floor(py);
+    const vz = Math.floor(pz);
+    const voxelName = ChunkUtils.getVoxelName([vx, vy, vz]);
+
+    return this.blockEntitiesMap.get(voxelName)?.id || null;
+  }
+
+  setBlockEntityDataAt(
+    px: number,
+    py: number,
+    pz: number,
+    data: T,
+    options?: { replace?: boolean },
+  ) {
     this.checkIsInitialized("set block entity data", false);
 
     const vx = Math.floor(px);
@@ -1866,6 +1992,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         payload: JSON.stringify({
           id: old.id,
           json: JSON.stringify(data),
+          ...(options?.replace ? {} : { isPartial: true }),
         }),
       },
     });
@@ -1880,7 +2007,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   getChunkStatus(
     cx: number,
-    cz: number
+    cz: number,
   ): "to request" | "requested" | "processing" | "loaded" | null {
     const name = ChunkUtils.getChunkName([cx, cz]);
     const stage = this.chunkPipeline.getStage(name);
@@ -1895,7 +2022,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   getBlockFaceMaterial(
     idOrName: number | string,
     faceName?: string,
-    voxel?: Coords3
+    voxel?: Coords3,
   ) {
     this.checkIsInitialized("get material", false);
 
@@ -1903,19 +2030,23 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     if (voxel && faceName && block.isolatedFaces.has(faceName)) {
       return this.chunkRenderer.materials.get(
-        this.makeChunkMaterialKey(block.id, faceName, voxel)
+        this.makeChunkMaterialKey(block.id, faceName, voxel),
       );
     }
 
     if (faceName && block.independentFaces.has(faceName)) {
       return this.chunkRenderer.materials.get(
-        this.makeChunkMaterialKey(block.id, faceName)
+        this.makeChunkMaterialKey(block.id, faceName),
       );
     }
 
     return this.chunkRenderer.materials.get(
-      this.makeChunkMaterialKey(block.id)
+      this.makeChunkMaterialKey(block.id),
     );
+  }
+
+  private isSharedOpaqueMaterialBlock(block: Block) {
+    return block.isOpaque && !block.isFluid && !block.isSeeThrough;
   }
 
   getTextureInfo(): {
@@ -1938,7 +2069,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         const materialKey = this.makeChunkMaterialKey(
           id,
-          isIndependent || isIsolated ? face.name : undefined
+          isIndependent || isIsolated ? face.name : undefined,
         );
         const mat = this.chunkRenderer.materials.get(materialKey);
 
@@ -1967,8 +2098,8 @@ export class World<T = any> extends Scene implements NetIntercept {
           type: isIsolated
             ? "isolated"
             : isIndependent
-            ? "independent"
-            : "shared",
+              ? "independent"
+              : "shared",
           canvas,
           range: face.range,
           materialKey,
@@ -1981,21 +2112,20 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   addChunkInitListener = (
     coords: Coords2,
-    listener: (chunk: Chunk) => void
+    listener: (chunk: Chunk) => void,
   ) => {
     const name = ChunkUtils.getChunkName(coords);
-
-    // if (this.chunks.loaded.has(name)) {
-    //   listener(this.chunks.loaded.get(name));
-    //   return;
-    // }
 
     const listeners = this.chunkInitializeListeners.get(name) || [];
     listeners.push(listener);
     this.chunkInitializeListeners.set(name, listeners);
 
     return () => {
-      this.chunkInitializeListeners.delete(name);
+      const current = this.chunkInitializeListeners.get(name);
+      if (!current) return;
+      const idx = current.indexOf(listener);
+      if (idx !== -1) current.splice(idx, 1);
+      if (current.length === 0) this.chunkInitializeListeners.delete(name);
     };
   };
 
@@ -2024,7 +2154,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public on<K extends keyof WorldChunkEvents>(
     event: K,
-    listener: WorldChunkEvents[K]
+    listener: WorldChunkEvents[K],
   ): this {
     this.chunkEvents.on(event, listener as any);
     return this;
@@ -2039,7 +2169,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public off<K extends keyof WorldChunkEvents>(
     event: K,
-    listener: WorldChunkEvents[K]
+    listener: WorldChunkEvents[K],
   ): this {
     this.chunkEvents.off(event, listener as any);
     return this;
@@ -2054,7 +2184,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   public once<K extends keyof WorldChunkEvents>(
     event: K,
-    listener: WorldChunkEvents[K]
+    listener: WorldChunkEvents[K],
   ): this {
     this.chunkEvents.once(event, listener as any);
     return this;
@@ -2066,7 +2196,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   private emitChunkEvent<K extends keyof WorldChunkEvents>(
     event: K,
-    data: Parameters<WorldChunkEvents[K]>[0]
+    data: Parameters<WorldChunkEvents[K]>[0],
   ): void {
     this.chunkEvents.emit(event, data);
   }
@@ -2094,14 +2224,15 @@ export class World<T = any> extends Scene implements NetIntercept {
     center: Coords2,
     target: Coords2,
     direction: Vector3,
-    threshold: number
+    threshold: number,
   ) {
     const [cx, cz] = center;
     const [tx, tz] = target;
     const dx = cx - tx;
     const dz = cz - tz;
 
-    if (dx * dx + dz * dz < (this.renderRadius >> 1) ** 2) {
+    const safeRadius = Math.max(this.renderRadius - 2, 1);
+    if (dx * dx + dz * dz < safeRadius * safeRadius) {
       return true;
     }
 
@@ -2134,7 +2265,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       ignorePassables?: boolean;
       ignoreSeeThrough?: boolean;
       ignoreList?: number[];
-    } = {}
+    } = {},
   ) => {
     this.checkIsInitialized("raycast voxels", false);
 
@@ -2173,7 +2304,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         if (isDynamic && !dynamicFn) {
           console.warn(
-            `Block of ID ${id} is dynamic but has no dynamic function.`
+            `Block of ID ${id} is dynamic but has no dynamic function.`,
           );
         }
 
@@ -2185,22 +2316,31 @@ export class World<T = any> extends Scene implements NetIntercept {
           return [];
         }
 
-        const rotation = this.getVoxelRotationAt(wx, wy, wz);
         const vx = Math.floor(wx);
         const vy = Math.floor(wy);
         const vz = Math.floor(wz);
+
+        if (this.aabbOverrides.size > 0) {
+          const key = ChunkUtils.getVoxelName([vx, vy, vz]);
+          const override = this.aabbOverrides.get(key);
+          if (override) {
+            return override;
+          }
+        }
+
+        const rotation = this.getVoxelRotationAt(wx, wy, wz);
 
         if (dynamicPatterns && dynamicPatterns.length > 0) {
           const aabbsWithFlags = this.getBlockAABBsForDynamicPatterns(
             wx,
             wy,
             wz,
-            dynamicPatterns
+            dynamicPatterns,
           );
           return aabbsWithFlags.map(({ aabb, worldSpace }) =>
             worldSpace
               ? aabb.translate([vx, vy, vz])
-              : rotation.rotateAABB(aabb).translate([vx, vy, vz])
+              : rotation.rotateAABB(aabb).translate([vx, vy, vz]),
           );
         }
 
@@ -2214,7 +2354,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       },
       origin,
       direction,
-      maxDistance
+      maxDistance,
     );
   };
 
@@ -2229,7 +2369,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         vx,
         vy,
         vz,
-        block.dynamicPatterns
+        block.dynamicPatterns,
       ).map(({ aabb }) => aabb);
     }
 
@@ -2245,7 +2385,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     vx: number,
     vy: number,
     vz: number,
-    dynamicPatterns: BlockDynamicPattern[]
+    dynamicPatterns: BlockDynamicPattern[],
   ): { aabb: AABB; worldSpace: boolean }[] => {
     for (const dynamicPattern of dynamicPatterns) {
       const aabbsWithFlags: { aabb: AABB; worldSpace: boolean }[] = [];
@@ -2261,7 +2401,7 @@ export class World<T = any> extends Scene implements NetIntercept {
               this.getVoxelRotationAt(vx, vy, vz),
             getVoxelStageAt: (vx: number, vy: number, vz: number) =>
               this.getVoxelStageAt(vx, vy, vz),
-          }
+          },
         );
 
         if (patternsMatched) {
@@ -2277,7 +2417,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                     (aabb as AABB).minZ,
                     (aabb as AABB).maxX,
                     (aabb as AABB).maxY,
-                    (aabb as AABB).maxZ
+                    (aabb as AABB).maxZ,
                   );
             aabbsWithFlags.push({ aabb: resolvedAabb, worldSpace });
           }
@@ -2297,7 +2437,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     vy: number,
     vz: number,
     dynamicPatterns: BlockDynamicPattern[],
-    defaultPassable: boolean
+    defaultPassable: boolean,
   ): boolean => {
     for (const dynamicPattern of dynamicPatterns) {
       for (const part of dynamicPattern.parts) {
@@ -2311,7 +2451,7 @@ export class World<T = any> extends Scene implements NetIntercept {
               this.getVoxelRotationAt(vx, vy, vz),
             getVoxelStageAt: (vx: number, vy: number, vz: number) =>
               this.getVoxelStageAt(vx, vy, vz),
-          }
+          },
         );
 
         if (patternsMatched && part.isPassable !== undefined) {
@@ -2325,7 +2465,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   getBlockFacesForDynamicPatterns = (
     blockId: number,
-    dynamicPatterns: BlockDynamicPattern[]
+    dynamicPatterns: BlockDynamicPattern[],
   ): Block["faces"] => {
     const vx = 0,
       vy = 0,
@@ -2348,7 +2488,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             getVoxelAt: simulatedGetVoxelAt,
             getVoxelRotationAt: simulatedGetVoxelRotationAt,
             getVoxelStageAt: simulatedGetVoxelStageAt,
-          }
+          },
         );
 
         if (partMatched) {
@@ -2395,7 +2535,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       yRotation?: number;
       stage?: number;
       source?: "client" | "server";
-    }
+    },
   ) => {
     const {
       rotation = PY_ROTATION,
@@ -2405,7 +2545,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     } = options;
     this.updateVoxels(
       [{ vx, vy, vz, type, rotation, yRotation, stage }],
-      source
+      source,
     );
   };
 
@@ -2424,7 +2564,7 @@ export class World<T = any> extends Scene implements NetIntercept {
    */
   updateVoxels = (
     updates: BlockUpdate[],
-    source: "client" | "server" = "client"
+    source: "client" | "server" = "client",
   ) => {
     this.checkIsInitialized("update voxels", false);
 
@@ -2469,7 +2609,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       });
 
     this.blockUpdatesQueue.push(
-      ...voxelUpdates.map((update) => ({ source, update }))
+      ...voxelUpdates.map((update) => ({ source, update })),
     );
 
     this.processClientUpdates();
@@ -2539,7 +2679,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     queue: LightNode[],
     color: LightColor,
     min?: Coords3,
-    max?: Coords3
+    max?: Coords3,
   ) {
     if (!queue.length) {
       return;
@@ -2569,7 +2709,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const getCachedRotation = (
       vx: number,
       vy: number,
-      vz: number
+      vz: number,
     ): BlockRotation => {
       const key = `${vx},${vy},${vz}`;
       let rotation = rotationCache.get(key);
@@ -2610,7 +2750,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         const [ncx, ncz] = ChunkUtils.mapVoxelToChunk(
           [nvx, nvy, nvz],
-          chunkSize
+          chunkSize,
         );
 
         if (
@@ -2629,7 +2769,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const nRotation = getCachedRotation(nvx, nvy, nvz);
         const nTransparency = BlockUtils.getBlockRotatedTransparency(
           nBlock,
-          nRotation
+          nRotation,
         );
         const reduce =
           isSunlight &&
@@ -2709,7 +2849,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const nvz = vz + oz;
         const [ncx, ncz] = ChunkUtils.mapVoxelToChunk(
           [nvx, nvy, nvz],
-          chunkSize
+          chunkSize,
         );
 
         if (
@@ -2725,7 +2865,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const rotation = this.getVoxelRotationAt(nvx, nvy, nvz);
         const nTransparency = BlockUtils.getBlockRotatedTransparency(
           nBlock,
-          rotation
+          rotation,
         );
 
         if (
@@ -2770,7 +2910,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     console.log(
       `removeLight executed in ${
         endTime - startTime
-      }ms with ${iterationCount} iterations, color: ${color}`
+      }ms with ${iterationCount} iterations, color: ${color}`,
     );
 
     this.floodLight(fill, color);
@@ -2821,7 +2961,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const rotation = this.getVoxelRotationAt(nvx, nvy, nvz);
         const nTransparency = BlockUtils.getBlockRotatedTransparency(
           nBlock,
-          rotation
+          rotation,
         );
 
         if (
@@ -2880,7 +3020,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       material: "basic" | "standard";
       centered: boolean;
       cached: boolean;
-    }> = {}
+    }> = {},
   ) => {
     this.checkIsInitialized("make block mesh", false);
 
@@ -2941,7 +3081,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const chunkMat = face.isolated
           ? {
               map: AtlasTexture.makeUnknownTexture(
-                this.options.textureUnitDimension
+                this.options.textureUnitDimension,
               ),
             }
           : this.getBlockFaceMaterial(block.id, name);
@@ -2986,7 +3126,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         positions.push(...pos.map((p) => p * faceScale - offset));
         uvs.push(
           uv[0] * (endU - startU) + startU,
-          uv[1] * (endV - startV) + startV
+          uv[1] * (endV - startV) + startV,
         );
       });
 
@@ -3001,11 +3141,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       const geometry = new BufferGeometry();
       geometry.setAttribute(
         "position",
-        new Float32BufferAttribute(positions, 3)
+        new Float32BufferAttribute(positions, 3),
       );
       geometry.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
       geometry.setIndex(indices);
-      geometry.computeVertexNormals();
+      computeFlatNormals(geometry);
       geometry.computeBoundingSphere();
       const mesh = new Mesh(geometry, material);
       mesh.name = identifier;
@@ -3028,6 +3168,87 @@ export class World<T = any> extends Scene implements NetIntercept {
     return group;
   };
 
+  makeBlockFragments = (idOrName: number | string, count: number): Group[] => {
+    this.checkIsInitialized("make block fragments", false);
+
+    if (!idOrName) return [];
+
+    const block = this.getBlockOf(idOrName);
+    if (!block) return [];
+
+    let { faces } = block;
+    const { dynamicPatterns } = block;
+
+    if (dynamicPatterns && dynamicPatterns.length > 0) {
+      faces = this.getBlockFacesForDynamicPatterns(block.id, dynamicPatterns);
+    }
+
+    if (faces.length === 0) return [];
+
+    const fragments: Group[] = [];
+
+    for (let i = 0; i < count; i++) {
+      const face = faces[Math.floor(Math.random() * faces.length)];
+      const { range, name } = face;
+
+      const chunkMat = face.isolated
+        ? {
+            map: AtlasTexture.makeUnknownTexture(
+              this.options.textureUnitDimension,
+            ),
+          }
+        : this.getBlockFaceMaterial(block.id, name);
+
+      const uRange = range.endU - range.startU;
+      const vRange = range.endV - range.startV;
+      const patchFraction = 0.25;
+      const patchU = uRange * patchFraction;
+      const patchV = vRange * patchFraction;
+      const u0 = range.startU + Math.random() * (uRange - patchU);
+      const v0 = range.startV + Math.random() * (vRange - patchV);
+      const u1 = u0 + patchU;
+      const v1 = v0 + patchV;
+
+      const w = 0.04 + Math.random() * 0.08;
+      const h = 0.04 + Math.random() * 0.08;
+      const d = 0.04 + Math.random() * 0.08;
+      const geo = new BoxGeometry(w, h, d);
+
+      const uvAttr = geo.getAttribute("uv") as BufferAttribute;
+      for (let j = 0; j < uvAttr.count; j++) {
+        uvAttr.setXY(
+          j,
+          u0 + uvAttr.getX(j) * (u1 - u0),
+          v0 + uvAttr.getY(j) * (v1 - v0),
+        );
+      }
+      uvAttr.needsUpdate = true;
+
+      const posAttr = geo.getAttribute("position") as BufferAttribute;
+      const jitter = 0.015;
+      for (let j = 0; j < posAttr.count; j++) {
+        posAttr.setXYZ(
+          j,
+          posAttr.getX(j) + (Math.random() - 0.5) * jitter,
+          posAttr.getY(j) + (Math.random() - 0.5) * jitter,
+          posAttr.getZ(j) + (Math.random() - 0.5) * jitter,
+        );
+      }
+      posAttr.needsUpdate = true;
+
+      geo.computeVertexNormals();
+      geo.computeBoundingSphere();
+
+      const mat = new MeshBasicMaterial({ map: chunkMat?.map });
+      const mesh = new Mesh(geo, mat);
+      const group = new Group();
+      group.add(mesh);
+      fragments.push(group);
+    }
+
+    return fragments;
+  };
+
   customizeMaterialShaders = (
     idOrName: number | string,
     faceName: string | null = null,
@@ -3039,7 +3260,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       vertexShader: DEFAULT_CHUNK_SHADERS.vertex,
       fragmentShader: DEFAULT_CHUNK_SHADERS.fragment,
       uniforms: {},
-    }
+    },
   ) => {
     this.checkIsInitialized("customize material shaders", false);
 
@@ -3053,7 +3274,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     if (!mat) {
       throw new Error(
-        `Could not find material for block ${idOrName} and face ${faceName}`
+        `Could not find material for block ${idOrName} and face ${faceName}`,
       );
     }
 
@@ -3070,7 +3291,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   customizeBlockDynamic = (
     idOrName: number | string,
-    fn: Block["dynamicFn"]
+    fn: Block["dynamicFn"],
   ) => {
     this.checkIsInitialized("customize block dynamic", false);
 
@@ -3078,7 +3299,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     if (!block) {
       throw new Error(
-        `Block with ID ${idOrName} does not exist, could not overwrite dynamic function.`
+        `Block with ID ${idOrName} does not exist, could not overwrite dynamic function.`,
       );
     }
 
@@ -3097,15 +3318,21 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     if (this.initialData === null) {
       throw new Error(
-        "World has not received any initialization data from the server."
+        "World has not received any initialization data from the server.",
       );
     }
 
-    const { blocks, options, stats } = this.initialData;
+    const { blocks, items, options, stats, ...extra } = this.initialData;
+    this.extraInitData = extra;
 
     this._time = stats.time;
 
-    // Loading the registry
+    // Loading the items registry
+    if (items && Array.isArray(items)) {
+      this.items.initialize(items as ItemDef[]);
+    }
+
+    // Loading the block registry
     Object.keys(blocks).forEach((name) => {
       const block = blocks[name];
       const { id, aabbs, isDynamic } = block;
@@ -3126,7 +3353,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       block.aabbs = aabbs.map(
         ({ minX, minY, minZ, maxX, maxY, maxZ }) =>
-          new AABB(minX, minY, minZ, maxX, maxY, maxZ)
+          new AABB(minX, minY, minZ, maxX, maxY, maxZ),
       );
 
       if (isDynamic) {
@@ -3152,6 +3379,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.registry.idMap.set(id, lowerName);
     });
 
+    this._plantBlockIds.clear();
+    for (const [id, block] of this.registry.blocksById) {
+      if (block.faces.length === 0) continue;
+      const allDiagonal = block.faces.every(
+        (f) => f.dir[0] === 0 && f.dir[1] === 0 && f.dir[2] === 0,
+      );
+      if (allDiagonal) {
+        this._plantBlockIds.add(id);
+      }
+    }
+
     // Loading the options
     // Preserve client-side shaderBasedLighting (server may still send it for backwards compatibility)
     const clientShaderBasedLighting = this.options.shaderBasedLighting;
@@ -3167,7 +3405,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.usesShaderLighting && !this.csmRenderer) {
       this.csmRenderer = new CSMRenderer({
         cascades: 3,
-        shadowMapSize: 2048,
+        shadowMapSize: 4096,
         maxShadowDistance: 128,
         shadowBias: 0.0005,
         shadowNormalBias: 0.02,
@@ -3196,17 +3434,18 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
   update(
     position: Vector3 = new Vector3(),
-    direction: Vector3 = new Vector3()
+    direction: Vector3 = new Vector3(),
   ) {
     if (!this.isInitialized) {
       return;
     }
 
-    const delta = this.clock.getDelta();
+    this.timer.update();
+    const delta = this.timer.getDelta();
 
     const center = ChunkUtils.mapVoxelToChunk(
       position.toArray() as Coords3,
-      this.options.chunkSize
+      this.options.chunkSize,
     );
     if (this.options.doesTickTime) {
       this._time = (this.time + delta) % this.options.timePerDay;
@@ -3217,6 +3456,14 @@ export class World<T = any> extends Scene implements NetIntercept {
     const startMaintainChunks = performance.now();
     this.maintainChunks(center);
     const maintainChunksDuration = performance.now() - startMaintainChunks;
+
+    if (
+      center[0] !== this._lastCenterChunk[0] ||
+      center[1] !== this._lastCenterChunk[1]
+    ) {
+      this._lastCenterChunk = center;
+      this.updatePlantVisibility(center);
+    }
 
     const startRequestChunks = performance.now();
     this.requestChunks(center, direction);
@@ -3271,7 +3518,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         voxel: Coords3;
         json: string;
       }
-    >
+    >,
   ) {
     const { type } = message;
 
@@ -3291,7 +3538,14 @@ export class World<T = any> extends Scene implements NetIntercept {
         const { entities } = message;
 
         if (entities && entities.length) {
-          this.handleEntities(entities);
+          if (!this.isInitialized) {
+            this.initialEntities = [
+              ...(this.initialEntities ?? []),
+              ...entities,
+            ];
+          } else {
+            this.handleEntities(entities);
+          }
         }
 
         break;
@@ -3340,7 +3594,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           id,
           type,
           operation,
-          metadata
+          metadata,
         );
         return;
       }
@@ -3351,40 +3605,36 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       const data: T | null = metadata.json ?? null;
 
-      const originalData = this.blockEntitiesMap.get(voxelId) ?? [];
+      const originalData = this.blockEntitiesMap.get(voxelId) ?? null;
       this.blockEntityUpdateListeners.forEach((listener) => {
         const chunkCoords = ChunkUtils.mapVoxelToChunk(
           [vx, vy, vz],
-          this.options.chunkSize
+          this.options.chunkSize,
         );
         const chunkName = ChunkUtils.getChunkName(chunkCoords);
         const chunk = this.chunkPipeline.getLoadedChunk(chunkName);
-        // very iffy if statement. the intention is to check if chunk is
-        // mesh-initialized.
-        if (!chunk || chunk.meshes.size === 0) {
-          const unbind = this.addChunkInitListener(chunkCoords, () => {
-            listener({
-              id,
-              voxel: [vx, vy, vz],
-              oldValue: (originalData as any)?.data ?? null,
-              newValue: data as T | null,
-              operation,
-              etype: type,
-            });
-            unbind();
-          });
-
-          return;
-        }
-
-        listener({
+        const updateData: BlockEntityUpdateData<T> = {
           id,
           voxel: [vx, vy, vz],
-          oldValue: (originalData as any)?.data ?? null,
+          oldValue: originalData?.data ?? null,
           newValue: data as T | null,
           operation,
           etype: type,
-        });
+        };
+
+        if (
+          operation !== "DELETE" &&
+          !this.isChunkReadyForEntityUpdates(chunk)
+        ) {
+          this.deferBlockEntityUpdateUntilChunkReady(
+            listener,
+            chunkCoords,
+            updateData,
+          );
+          return;
+        }
+
+        listener(updateData);
       });
 
       switch (operation) {
@@ -3398,14 +3648,14 @@ export class World<T = any> extends Scene implements NetIntercept {
                 const material = this.getBlockFaceMaterial(
                   block.id,
                   face.name,
-                  voxel
+                  voxel,
                 );
                 if (material) {
                   material.dispose();
                   material.map?.dispose();
                 }
                 this.chunkRenderer.materials.delete(
-                  this.makeChunkMaterialKey(block.id, face.name, voxel)
+                  this.makeChunkMaterialKey(block.id, face.name, voxel),
                 );
               }
             }
@@ -3488,16 +3738,10 @@ export class World<T = any> extends Scene implements NetIntercept {
     const [centerX, centerZ] = center;
     const toRequestSet = new Set<string>();
 
-    // Pre-calculate squared renderRadius to use in distance checks
-    const renderRadiusBounded = Math.floor(
-      Math.max(Math.min(ratio * renderRadius, renderRadius), 1)
-    );
-    const renderRadiusSquared = renderRadiusBounded * renderRadiusBounded;
+    const renderRadiusSquared = renderRadius * renderRadius;
 
-    // Surrounding the center, request all chunks that are not loaded.
-    for (let ox = -renderRadiusBounded; ox <= renderRadiusBounded; ox++) {
-      for (let oz = -renderRadiusBounded; oz <= renderRadiusBounded; oz++) {
-        // Use squared distance to avoid unnecessary Math.sqrt() call
+    for (let ox = -renderRadius; ox <= renderRadius; ox++) {
+      for (let oz = -renderRadius; oz <= renderRadius; oz++) {
         if (ox * ox + oz * oz > renderRadiusSquared) continue;
 
         const cx = centerX + ox;
@@ -3547,7 +3791,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     // }
 
     const toRequestArray = Array.from(toRequestSet).map((coords) =>
-      coords.split(",").map(Number)
+      coords.split(",").map(Number),
     );
 
     // Sort the chunks by distance from the center, closest first.
@@ -3674,6 +3918,51 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
   }
 
+  private isChunkReadyForEntityUpdates(
+    chunk: Chunk | undefined,
+  ): chunk is Chunk {
+    return !!chunk && chunk.meshes.size > 0;
+  }
+
+  private deferBlockEntityUpdateUntilChunkReady(
+    listener: BlockEntityUpdateListener<T>,
+    chunkCoords: Coords2,
+    updateData: BlockEntityUpdateData<T>,
+  ) {
+    let isResolved = false;
+    let unbind = () => {};
+    const fallbackTimeout = window.setTimeout(() => {
+      if (isResolved) return;
+      isResolved = true;
+      unbind();
+      listener(updateData);
+    }, 3000);
+
+    unbind = this.addChunkInitListener(chunkCoords, () => {
+      if (isResolved) return;
+      isResolved = true;
+      window.clearTimeout(fallbackTimeout);
+      listener(updateData);
+      unbind();
+    });
+  }
+
+  private pruneBlockEntitiesInChunk(chunkCoords: Coords2) {
+    const { chunkSize } = this.options;
+
+    for (const key of this.blockEntitiesMap.keys()) {
+      const parts = key.split("|");
+      const vx = parseInt(parts[0], 10);
+      const vz = parseInt(parts[2], 10);
+      const cx = Math.floor(vx / chunkSize);
+      const cz = Math.floor(vz / chunkSize);
+
+      if (cx === chunkCoords[0] && cz === chunkCoords[1]) {
+        this.blockEntitiesMap.delete(key);
+      }
+    }
+  }
+
   private maintainChunks(center: Coords2) {
     const { deleteRadius } = this;
 
@@ -3705,6 +3994,8 @@ export class World<T = any> extends Scene implements NetIntercept {
           allMeshes: new Map(chunk.meshes),
         });
 
+        this.pruneBlockEntitiesInChunk(chunk.coords);
+        this.remove(chunk.group);
         chunk.dispose();
         this.meshPipeline.remove(x, z);
         toRemove.push(name);
@@ -3750,19 +4041,46 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
   }
 
+  private get plantRadiusSq() {
+    return (this.options.plantRenderRatio * this.renderRadius) ** 2;
+  }
+
+  private setPlantMeshVisibility(meshes: Mesh[], showPlants: boolean) {
+    for (const mesh of meshes) {
+      const voxelId = mesh?.userData.voxel;
+      if (typeof voxelId === "number" && this._plantBlockIds.has(voxelId)) {
+        mesh.visible = showPlants;
+      }
+    }
+  }
+
+  private updatePlantVisibility(center: Coords2) {
+    const radiusSq = this.plantRadiusSq;
+    const [cx, cz] = center;
+
+    this.chunkPipeline.forEachLoaded((chunk) => {
+      const [x, z] = chunk.coords;
+      const showPlants = (x - cx) ** 2 + (z - cz) ** 2 <= radiusSq;
+
+      chunk.meshes.forEach((levelMeshes) => {
+        this.setPlantMeshVisibility(levelMeshes, showPlants);
+      });
+    });
+  }
+
   private triggerBlockUpdateListeners(
     vx: number,
     vy: number,
     vz: number,
     oldValue: number,
-    newValue: number
+    newValue: number,
   ) {
     this.blockUpdateListeners.forEach((listener) =>
       listener({
         voxel: [vx, vy, vz],
         oldValue,
         newValue,
-      })
+      }),
     );
   }
 
@@ -3770,7 +4088,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     vx: number,
     vy: number,
     vz: number,
-    newVal: number
+    newVal: number,
   ) {
     const chunk = this.getChunkByPosition(vx, vy, vz);
     if (!chunk) return;
@@ -3801,7 +4119,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     this.physics.bodies.forEach((body) => {
       const coords = ChunkUtils.mapVoxelToChunk(
         body.getPosition() as Coords3,
-        this.options.chunkSize
+        this.options.chunkSize,
       );
       const chunk = this.getChunkByPosition(...(body.getPosition() as Coords3));
 
@@ -3835,12 +4153,12 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.time < sunlightStartTime
         ? 0.0
         : this.time < sunlightStartTime + sunlightChangeSpanTime
-        ? (this.time - sunlightStartTime) / sunlightChangeSpanTime
-        : this.time <= sunlightEndTime
-        ? 1.0
-        : this.time <= sunlightEndTime + sunlightChangeSpanTime
-        ? 1 - (this.time - sunlightEndTime) / sunlightChangeSpanTime
-        : 0.0
+          ? (this.time - sunlightStartTime) / sunlightChangeSpanTime
+          : this.time <= sunlightEndTime
+            ? 1.0
+            : this.time <= sunlightEndTime + sunlightChangeSpanTime
+              ? 1 - (this.time - sunlightEndTime) / sunlightChangeSpanTime
+              : 0.0,
     );
 
     this.chunkRenderer.uniforms.sunlightIntensity.value = sunlightIntensity;
@@ -3851,20 +4169,35 @@ export class World<T = any> extends Scene implements NetIntercept {
     cloudColor.setHSL(
       cloudColorHSL.h,
       cloudColorHSL.s,
-      ThreeMathUtils.clamp(sunlightIntensity, 0, 1)
+      ThreeMathUtils.clamp(sunlightIntensity, 0, 1),
     );
 
     const fogColor = this.chunkRenderer.uniforms.fogColor.value;
     if (fogColor) {
-      fogColor.lerpColors(this.sky.uMiddleColor.value, World.fogWarmTint, 0.55);
+      fogColor.copy(this.sky.uMiddleColor.value);
     }
+
+    this.chunkRenderer.uniforms.skyFogTopColor.value.copy(
+      this.sky.uTopColor.value,
+    );
+    this.chunkRenderer.uniforms.skyFogMiddleColor.value.copy(
+      this.sky.uMiddleColor.value,
+    );
+    this.chunkRenderer.uniforms.skyFogBottomColor.value.copy(
+      this.sky.uBottomColor.value,
+    );
+    this.chunkRenderer.uniforms.skyFogOffset.value = this.sky.uSkyOffset.value;
+    this.chunkRenderer.uniforms.skyFogVoidOffset.value =
+      this.sky.uVoidOffset.value;
+    this.chunkRenderer.uniforms.skyFogDimension.value =
+      this.sky.options.dimension;
 
     if (this.usesShaderLighting) {
       this.chunkRenderer.shaderLightingUniforms.skyTopColor.value.copy(
-        this.sky.uTopColor.value
+        this.sky.uTopColor.value,
       );
       this.chunkRenderer.shaderLightingUniforms.skyMiddleColor.value.copy(
-        this.sky.uMiddleColor.value
+        this.sky.uMiddleColor.value,
       );
     }
   }
@@ -3879,7 +4212,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     const windAngle = t * 0.00001 + Math.sin(t * 0.000003) * 0.5;
     this.chunkRenderer.uniforms.windDirection.value.set(
       Math.cos(windAngle),
-      Math.sin(windAngle)
+      Math.sin(windAngle),
     );
   };
 
@@ -3901,6 +4234,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const horizonThreshold = 0.15;
     const minElevation = 0.35;
+    const shadowFadeThreshold = 0.4;
 
     let lightX: number;
     let lightY: number;
@@ -3908,8 +4242,17 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     if (sunY > horizonThreshold) {
       lightX = sunX;
-      lightY = sunY;
-      shadowStrength = 1.0;
+      lightY = Math.max(sunY, minElevation);
+
+      if (sunY < shadowFadeThreshold) {
+        const fadeT =
+          (shadowFadeThreshold - sunY) /
+          (shadowFadeThreshold - horizonThreshold);
+        const smoothFadeT = fadeT * fadeT * (3 - 2 * fadeT);
+        shadowStrength = 1.0 - smoothFadeT * 0.7;
+      } else {
+        shadowStrength = 1.0;
+      }
     } else if (sunY < -horizonThreshold) {
       lightX = moonX;
       lightY = Math.max(moonY, minElevation);
@@ -3920,7 +4263,8 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       lightX = sunX * (1 - smoothT) + moonX * smoothT;
       lightY = Math.max(minElevation, sunY * (1 - smoothT) + moonY * smoothT);
-      shadowStrength = 1.0 * (1 - smoothT) + 0.6 * smoothT;
+      const dip = 1.0 - Math.sin(smoothT * Math.PI);
+      shadowStrength = (0.3 * (1 - smoothT) + 0.6 * smoothT) * dip;
     }
 
     sunDirection.value.set(lightX, lightY, 0.3);
@@ -3930,36 +4274,36 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     if (sunlightIntensity > 0.5) {
       this.chunkRenderer.shaderLightingUniforms.sunColor.value.copy(
-        World.warmColor
+        World.warmColor,
       );
       this.chunkRenderer.shaderLightingUniforms.ambientColor.value.lerpColors(
         World.dayAmbient,
         World.warmColor,
-        (sunlightIntensity - 0.5) * 0.3
+        (sunlightIntensity - 0.5) * 0.3,
       );
     } else if (sunlightIntensity > 0) {
       this.chunkRenderer.shaderLightingUniforms.sunColor.value.lerpColors(
         World.coolColor,
         World.warmColor,
-        sunlightIntensity * 2
+        sunlightIntensity * 2,
       );
       this.chunkRenderer.shaderLightingUniforms.ambientColor.value.lerpColors(
         World.nightAmbient,
         World.dayAmbient,
-        sunlightIntensity * 2
+        sunlightIntensity * 2,
       );
     } else {
       this.chunkRenderer.shaderLightingUniforms.sunColor.value.copy(
-        World.nightColor
+        World.nightColor,
       );
       this.chunkRenderer.shaderLightingUniforms.ambientColor.value.copy(
-        World.nightAmbient
+        World.nightAmbient,
       );
     }
 
     this.chunkRenderer.uniforms.sunlightIntensity.value = Math.max(
       0.05,
-      sunlightIntensity
+      sunlightIntensity,
     );
     this.chunkRenderer.shaderLightingUniforms.sunlightIntensity.value =
       sunlightIntensity;
@@ -3983,13 +4327,13 @@ export class World<T = any> extends Scene implements NetIntercept {
       }
 
       this.chunkRenderer.shaderLightingUniforms.shadowMatrix0.value.copy(
-        csmUniforms.uShadowMatrices[0]
+        csmUniforms.uShadowMatrices[0],
       );
       this.chunkRenderer.shaderLightingUniforms.shadowMatrix1.value.copy(
-        csmUniforms.uShadowMatrices[1]
+        csmUniforms.uShadowMatrices[1],
       );
       this.chunkRenderer.shaderLightingUniforms.shadowMatrix2.value.copy(
-        csmUniforms.uShadowMatrices[2]
+        csmUniforms.uShadowMatrices[2],
       );
 
       this.chunkRenderer.shaderLightingUniforms.cascadeSplit0.value =
@@ -4012,10 +4356,10 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.chunkRenderer.shaderLightingUniforms.lightVolume.value =
         this.lightVolume.getTexture();
       this.chunkRenderer.shaderLightingUniforms.lightVolumeMin.value.copy(
-        this.lightVolume.getVolumeMin()
+        this.lightVolume.getVolumeMin(),
       );
       this.chunkRenderer.shaderLightingUniforms.lightVolumeSize.value.copy(
-        this.lightVolume.getVolumeSize()
+        this.lightVolume.getVolumeSize(),
       );
     }
   }
@@ -4023,7 +4367,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   renderShadowMaps(
     renderer: WebGLRenderer,
     entities?: Object3D[],
-    instancePools?: Group[]
+    instancePools?: Group[],
   ) {
     if (!this.usesShaderLighting || !this.csmRenderer) return;
 
@@ -4082,12 +4426,16 @@ export class World<T = any> extends Scene implements NetIntercept {
         geometry.setAttribute("uv", new BufferAttribute(uvs, 2));
         geometry.setAttribute("light", new BufferAttribute(lights, 1));
         geometry.setIndex(new BufferAttribute(indices, 1));
-        geometry.computeVertexNormals();
+        if (geo.normals && geo.normals.length > 0) {
+          geometry.setAttribute("normal", new BufferAttribute(geo.normals, 3));
+        } else {
+          computeFlatNormals(geometry);
+        }
 
         let material = this.getBlockFaceMaterial(
           voxel,
           faceName,
-          at && at.length ? at : undefined
+          at && at.length ? at : undefined,
         );
         if (!material) {
           const block = this.getBlockById(voxel);
@@ -4097,30 +4445,33 @@ export class World<T = any> extends Scene implements NetIntercept {
             material = this.getOrCreateIsolatedBlockMaterial(
               voxel,
               at,
-              faceName
+              faceName,
             );
           } catch {
             continue;
           }
         }
-
         const matKey = this.makeChunkMaterialKey(
           voxel,
           faceName,
-          at && at.length ? at : undefined
+          at && at.length ? at : undefined,
         );
         if (!materialToGeometries.has(matKey)) {
           materialToGeometries.set(matKey, []);
         }
-        materialToGeometries.get(matKey)!.push({ geometry, material, voxel });
+        const arr = materialToGeometries.get(matKey);
+        if (arr) arr.push({ geometry, material, voxel });
       }
 
       meshes = [];
-      for (const [, geoMats] of materialToGeometries) {
+      for (const [materialKey, geoMats] of materialToGeometries) {
         if (geoMats.length === 0) continue;
 
         const material = geoMats[0].material;
         const voxel = geoMats[0].voxel;
+        const isSingleVoxelMesh = geoMats.every(
+          ({ voxel: geometryVoxel }) => geometryVoxel === voxel,
+        );
 
         let finalGeometry: BufferGeometry;
         if (geoMats.length === 1) {
@@ -4149,11 +4500,16 @@ export class World<T = any> extends Scene implements NetIntercept {
         mesh.position.set(
           cx * chunkSize,
           level * heightPerSubChunk,
-          cz * chunkSize
+          cz * chunkSize,
         );
         mesh.updateMatrix();
         mesh.matrixAutoUpdate = false;
-        mesh.userData = { isChunk: true, merged: true, voxel };
+        mesh.userData = {
+          isChunk: true,
+          merged: true,
+          materialBucket: materialKey,
+          voxel: isSingleVoxelMesh ? voxel : undefined,
+        };
         if (material.transparent) {
           const block = this.getBlockByIdSafe(voxel);
           mesh.renderOrder = block?.isFluid
@@ -4167,7 +4523,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                 sortTransparentMesh(
                   mesh,
                   mesh.userData.transparentSortData as TransparentMeshData,
-                  camera
+                  camera,
                 );
               };
             }
@@ -4189,13 +4545,24 @@ export class World<T = any> extends Scene implements NetIntercept {
         geometry.setAttribute("uv", new BufferAttribute(uvs, 2));
         geometry.setAttribute("light", new BufferAttribute(lights, 1));
         geometry.setIndex(new BufferAttribute(indices, 1));
-        geometry.computeVertexNormals();
-        geometry.computeBoundingSphere();
+        if (geo.normals && geo.normals.length > 0) {
+          geometry.setAttribute("normal", new BufferAttribute(geo.normals, 3));
+        } else {
+          computeFlatNormals(geometry);
+        }
+        if (geo.bsCenter && geo.bsRadius !== undefined) {
+          geometry.boundingSphere = new Sphere(
+            new Vector3(geo.bsCenter[0], geo.bsCenter[1], geo.bsCenter[2]),
+            geo.bsRadius,
+          );
+        } else {
+          geometry.computeBoundingSphere();
+        }
 
         let material = this.getBlockFaceMaterial(
           voxel,
           faceName,
-          at && at.length ? at : undefined
+          at && at.length ? at : undefined,
         );
         if (!material) {
           const block = this.getBlockById(voxel);
@@ -4210,23 +4577,30 @@ export class World<T = any> extends Scene implements NetIntercept {
             material = this.getOrCreateIsolatedBlockMaterial(
               voxel,
               at,
-              faceName
+              faceName,
             );
           } catch (e) {
             console.error(e);
             continue;
           }
         }
-
         const mesh = new Mesh(geometry, material);
         mesh.position.set(
           cx * chunkSize,
           level * heightPerSubChunk,
-          cz * chunkSize
+          cz * chunkSize,
         );
         mesh.updateMatrix();
         mesh.matrixAutoUpdate = false;
-        mesh.userData = { isChunk: true, voxel };
+        mesh.userData = {
+          isChunk: true,
+          voxel,
+          materialBucket: this.makeChunkMaterialKey(
+            voxel,
+            faceName,
+            at && at.length ? at : undefined,
+          ),
+        };
         if (material.transparent) {
           const block = this.getBlockByIdSafe(voxel);
           mesh.renderOrder = block?.isFluid
@@ -4240,7 +4614,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                 sortTransparentMesh(
                   mesh,
                   mesh.userData.transparentSortData as TransparentMeshData,
-                  camera
+                  camera,
                 );
               };
             }
@@ -4262,6 +4636,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     }
 
     chunk.meshes.get(level)?.push(...meshes);
+
+    const [pcx, pcz] = this._lastCenterChunk;
+    const showPlants = (cx - pcx) ** 2 + (cz - pcz) ** 2 <= this.plantRadiusSq;
+    if (!showPlants) {
+      this.setPlantMeshVisibility(meshes, false);
+    }
 
     this.csmRenderer?.markAllCascadesForRender();
 
@@ -4285,6 +4665,8 @@ export class World<T = any> extends Scene implements NetIntercept {
     const { skyOptions, cloudsOptions } = this.options;
 
     this.registry = new Registry();
+    this.items = new ItemRegistry();
+    this.items.setWorld(this);
     this.loader = new Loader();
     this.chunkPipeline = new ChunkPipeline();
     this.meshPipeline = new MeshPipeline();
@@ -4293,7 +4675,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     if (this.usesShaderLighting) {
       this.csmRenderer = new CSMRenderer({
         cascades: 3,
-        shadowMapSize: 2048,
+        shadowMapSize: 4096,
         maxShadowDistance: 128,
         shadowBias: 0.0005,
         shadowNormalBias: 0.02,
@@ -4332,7 +4714,7 @@ export class World<T = any> extends Scene implements NetIntercept {
             vy,
             vz,
             dynamicPatterns,
-            isPassable
+            isPassable,
           );
           if (passable || isFluid) return [];
 
@@ -4341,12 +4723,12 @@ export class World<T = any> extends Scene implements NetIntercept {
             vx,
             vy,
             vz,
-            dynamicPatterns
+            dynamicPatterns,
           );
           return aabbsWithFlags.map(({ aabb, worldSpace }) =>
             worldSpace
               ? aabb.translate([vx, vy, vz])
-              : rotation.rotateAABB(aabb).translate([vx, vy, vz])
+              : rotation.rotateAABB(aabb).translate([vx, vy, vz]),
           );
         }
 
@@ -4354,7 +4736,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         const rotation = chunk.getVoxelRotation(vx, vy, vz);
         return aabbs.map((aabb) =>
-          rotation.rotateAABB(aabb).translate([vx, vy, vz])
+          rotation.rotateAABB(aabb).translate([vx, vy, vz]),
         );
       },
       (vx: number, vy: number, vz: number) => {
@@ -4380,7 +4762,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
         const rotation = chunk.getVoxelRotation(vx, vy, vz);
         return aabbs.map((aabb) =>
-          rotation.rotateAABB(aabb).translate([vx, vy, vz])
+          rotation.rotateAABB(aabb).translate([vx, vy, vz]),
         );
       },
       (vx: number, vy: number, vz: number) => {
@@ -4394,7 +4776,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         const block = this.getBlockByIdSafe(id);
         return block?.fluidFlowForce ?? 0;
       },
-      this.options
+      this.options,
     );
   }
 
@@ -4409,7 +4791,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   private analyzeLightOperations(
-    processedUpdates: ProcessedUpdate[]
+    processedUpdates: ProcessedUpdate[],
   ): LightOperations {
     const { maxHeight, maxLightLevel } = this.options;
 
@@ -4463,7 +4845,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                   if (x === vx && y === vy && z === vz) return oldStage;
                   return this.getVoxelStageAt(x, y, z);
                 },
-              }
+              },
             );
 
             if (ruleMatched) {
@@ -4505,7 +4887,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                     return update.stage || 0;
                   return this.getVoxelStageAt(x, y, z);
                 },
-              }
+              },
             );
 
             if (ruleMatched) {
@@ -4552,7 +4934,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       const [vx, vy, vz] = voxel;
 
       const isRemovedLightSource = removedLightSources.some(
-        ({ voxel: v }) => v[0] === vx && v[1] === vy && v[2] === vz
+        ({ voxel: v }) => v[0] === vx && v[1] === vy && v[2] === vz,
       );
 
       if (isRemovedLightSource && !oldBlock.isOpaque) {
@@ -4561,11 +4943,11 @@ export class World<T = any> extends Scene implements NetIntercept {
 
       const currentTransparency = BlockUtils.getBlockRotatedTransparency(
         oldBlock,
-        oldRotation
+        oldRotation,
       );
       const updatedTransparency = BlockUtils.getBlockRotatedTransparency(
         newBlock,
-        newRotation
+        newRotation,
       );
 
       if (newBlock.isOpaque || newBlock.lightReduce) {
@@ -4604,7 +4986,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           const nRotation = this.getVoxelRotationAt(nvx, nvy, nvz);
           const nTransparency = BlockUtils.getBlockRotatedTransparency(
             nBlock,
-            nRotation
+            nRotation,
           );
 
           if (
@@ -4614,14 +4996,14 @@ export class World<T = any> extends Scene implements NetIntercept {
                 nTransparency,
                 ox,
                 oy,
-                oz
+                oz,
               ) &&
               !LightUtils.canEnter(
                 updatedTransparency,
                 nTransparency,
                 ox,
                 oy,
-                oz
+                oz,
               )
             )
           ) {
@@ -4693,7 +5075,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                     this.getVoxelRotationAt(x, y, z),
                   getVoxelStageAt: (x: number, y: number, z: number) =>
                     this.getVoxelStageAt(x, y, z),
-                }
+                },
               );
 
               if (ruleMatched) {
@@ -4744,7 +5126,7 @@ export class World<T = any> extends Scene implements NetIntercept {
                 updatedTransparency,
                 ox,
                 -1,
-                oz
+                oz,
               )
             ) {
               sunFlood.push({
@@ -4762,7 +5144,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           const nRotation = this.getVoxelRotationAt(nvx, nvy, nvz);
           const nTransparency = BlockUtils.getBlockRotatedTransparency(
             nBlock,
-            nRotation
+            nRotation,
           );
 
           if (
@@ -4771,7 +5153,7 @@ export class World<T = any> extends Scene implements NetIntercept {
               nTransparency,
               ox,
               oy,
-              oz
+              oz,
             ) &&
             LightUtils.canEnter(updatedTransparency, nTransparency, ox, oy, oz)
           ) {
@@ -4861,7 +5243,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (performance.now() - startTime > maxLightsUpdateTime) {
         if (Math.random() < 0.01) {
           console.warn(
-            "Approaching maxLightsUpdateTime during light updates, continuing to ensure correctness"
+            "Approaching maxLightsUpdateTime during light updates, continuing to ensure correctness",
           );
         }
         break;
@@ -4883,7 +5265,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       const newValue = BlockUtils.insertAll(
         newBlock.id,
         newBlock.rotatable || newBlock.yRotatable ? newRotation : undefined,
-        stage
+        stage,
       );
       this.attemptBlockCache(vx, vy, vz, newValue);
 
@@ -4917,11 +5299,11 @@ export class World<T = any> extends Scene implements NetIntercept {
       } else {
         this.accumulatedLightOps = this.mergeLightOperations(
           this.accumulatedLightOps,
-          lightOps
+          lightOps,
         );
         this.accumulatedStartSequenceId = Math.min(
           this.accumulatedStartSequenceId,
-          startSequenceId
+          startSequenceId,
         );
       }
     } else if (lightOps.hasOperations) {
@@ -4942,7 +5324,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (this.blockUpdatesQueue.length > 0) {
         const updates = this.blockUpdatesQueue.splice(
           0,
-          this.options.maxUpdatesPerUpdate
+          this.options.maxUpdatesPerUpdate,
         );
 
         const remainingUpdates = this.processLightUpdates(updates);
@@ -4953,10 +5335,10 @@ export class World<T = any> extends Scene implements NetIntercept {
           ...updates
             .slice(
               0,
-              this.options.maxUpdatesPerUpdate - remainingUpdates.length
+              this.options.maxUpdatesPerUpdate - remainingUpdates.length,
             )
             .filter(({ source }) => source === "client")
-            .map(({ update }) => update)
+            .map(({ update }) => update),
         );
 
         if (this.blockUpdatesQueue.length > 0) {
@@ -4977,23 +5359,43 @@ export class World<T = any> extends Scene implements NetIntercept {
     const dirtyKeys = this.meshPipeline.getDirtyKeys();
     if (dirtyKeys.length === 0) return;
 
-    const maxConcurrentMeshJobs = this.options.maxMeshesPerUpdate || 4;
+    const maxConcurrentMeshJobs = this.options.maxMeshesPerUpdate || 8;
     const keysToProcess = dirtyKeys.slice(0, maxConcurrentMeshJobs);
 
-    const meshPromises = keysToProcess.map(async (key) => {
+    const workerPromises = keysToProcess.map((key) => {
       const { cx, cz, level } = MeshPipeline.parseKey(key);
       const generation = this.meshPipeline.startJob(key);
 
-      try {
-        await this.meshChunkLocally(cx, cz, level, generation);
-      } finally {
-        if (this.meshPipeline.needsRemesh(key)) {
-          this.scheduleDirtyChunkProcessing();
-        }
-      }
+      return this.dispatchMeshWorker(cx, cz, level).then(
+        (geometries) =>
+          ({
+            cx,
+            cz,
+            level,
+            generation,
+            key,
+            geometries,
+          }) as const,
+      );
     });
 
-    await Promise.all(meshPromises);
+    const results = await Promise.all(workerPromises);
+
+    for (const result of results) {
+      if (result.geometries) {
+        this.applyMeshResult(
+          result.cx,
+          result.cz,
+          result.level,
+          result.geometries,
+          result.generation,
+        );
+      }
+
+      if (this.meshPipeline.needsRemesh(result.key)) {
+        this.scheduleDirtyChunkProcessing();
+      }
+    }
 
     if (this.meshPipeline.hasDirtyChunks()) {
       this.scheduleDirtyChunkProcessing();
@@ -5006,15 +5408,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       if (scheduled) return;
       scheduled = true;
       requestAnimationFrame(() => {
-        scheduled = false;
-        this.processDirtyChunks();
+        requestAnimationFrame(() => {
+          scheduled = false;
+          this.processDirtyChunks();
+        });
       });
     };
   })();
 
   private mergeLightOperations(
     existing: LightOperations,
-    newOps: LightOperations
+    newOps: LightOperations,
   ): LightOperations {
     return {
       removals: {
@@ -5040,7 +5444,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     this.scheduleLightJobs(
       this.accumulatedLightOps,
-      this.accumulatedStartSequenceId
+      this.accumulatedStartSequenceId,
     );
 
     this.accumulatedLightOps = null;
@@ -5049,7 +5453,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   private scheduleLightJobs(
     lightOps: LightOperations,
-    startSequenceId: number
+    startSequenceId: number,
   ) {
     const { maxLightLevel, chunkSize, minChunk, maxChunk, maxHeight } =
       this.options;
@@ -5152,7 +5556,8 @@ export class World<T = any> extends Scene implements NetIntercept {
       this.lightJobQueue.length > 0 &&
       this.lightJobQueue[0].batchId === batchId
     ) {
-      batchJobs.push(this.lightJobQueue.shift()!);
+      const job = this.lightJobQueue.shift();
+      if (job) batchJobs.push(job);
     }
 
     this.activeLightBatch = {
@@ -5195,7 +5600,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     chunksInSpace.forEach((chunkName) => {
       const allDeltas = this.voxelDeltas.get(chunkName) || [];
       const recentDeltas = allDeltas.filter(
-        (d) => d.sequenceId > startSequenceId
+        (d) => d.sequenceId > startSequenceId,
       );
 
       if (recentDeltas.length > 0) {
@@ -5297,7 +5702,7 @@ export class World<T = any> extends Scene implements NetIntercept {
         result.boundingBox.min[1] +
           result.boundingBox.shape[1] -
           1 +
-          maxLightLevel
+          maxLightLevel,
       );
       globalMinY = Math.min(globalMinY, minY);
       globalMaxY = Math.max(globalMaxY, maxY);
@@ -5318,11 +5723,12 @@ export class World<T = any> extends Scene implements NetIntercept {
     const minLevel = Math.floor(globalMinY / subChunkHeight);
     const maxLevel = Math.min(
       subChunks - 1,
-      Math.floor(globalMaxY / subChunkHeight)
+      Math.floor(globalMaxY / subChunkHeight),
     );
 
     for (const [key, colorMap] of chunkResultsByColor) {
-      const coords = allChunkCoords.get(key)!;
+      const coords = allChunkCoords.get(key);
+      if (!coords) continue;
       const chunk = this.getChunkByCoords(coords[0], coords[1]);
       if (!chunk) continue;
 
@@ -5341,7 +5747,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   private mergeSingleColorResult(
     chunk: Chunk,
     lights: Uint32Array,
-    color: LightColor
+    color: LightColor,
   ) {
     const currentLights = chunk.lights.data;
     const mask = this.getLightColorMask(color);
@@ -5354,7 +5760,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   private mergeMultiColorResults(
     chunk: Chunk,
-    colorMap: Map<LightColor, Uint32Array>
+    colorMap: Map<LightColor, Uint32Array>,
   ) {
     const currentLights = chunk.lights.data;
     const anyResult = colorMap.values().next().value;
@@ -5418,7 +5824,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
   private executeLightOperationsSync(
     lightOps: { removals: Coords3[]; floods: LightNode[] },
-    color: LightColor
+    color: LightColor,
   ) {
     if (lightOps.removals.length > 0) {
       this.removeLightsBatch(lightOps.removals, color);
@@ -5437,7 +5843,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     allVoxels.forEach((voxel) => {
       const chunkCoords = ChunkUtils.mapVoxelToChunk(
         voxel,
-        this.options.chunkSize
+        this.options.chunkSize,
       );
       affectedChunks.add(ChunkUtils.getChunkName(chunkCoords));
     });
@@ -5471,7 +5877,7 @@ export class World<T = any> extends Scene implements NetIntercept {
 
     const updates = this.blockUpdatesToEmit.splice(
       0,
-      this.options.maxUpdatesPerUpdate
+      this.options.maxUpdatesPerUpdate,
     );
 
     const processedUpdates = updates.map((update) => {
@@ -5488,7 +5894,7 @@ export class World<T = any> extends Scene implements NetIntercept {
       ) {
         raw = BlockUtils.insertRotation(
           raw,
-          BlockRotation.encode(rotation, yRotation)
+          BlockRotation.encode(rotation, yRotation),
         );
       }
 
@@ -5520,7 +5926,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   private makeShaderMaterial = (
     fragmentShader?: string,
     vertexShader?: string,
-    uniforms: Record<string, Uniform> = {}
+    uniforms: Record<string, Uniform> = {},
   ) => {
     const useShaderLighting = this.usesShaderLighting;
     const baseShaders = useShaderLighting
@@ -5591,6 +5997,15 @@ export class World<T = any> extends Scene implements NetIntercept {
         uFogColor: chunksUniforms.fogColor,
         uFogHeightOrigin: chunksUniforms.fogHeightOrigin,
         uFogHeightDensity: chunksUniforms.fogHeightDensity,
+        uSkyFogTopColor: chunksUniforms.skyFogTopColor,
+        uSkyFogMiddleColor: chunksUniforms.skyFogMiddleColor,
+        uSkyFogBottomColor: chunksUniforms.skyFogBottomColor,
+        uSkyFogOffset: chunksUniforms.skyFogOffset,
+        uSkyFogVoidOffset: chunksUniforms.skyFogVoidOffset,
+        uSkyFogExponent: chunksUniforms.skyFogExponent,
+        uSkyFogExponent2: chunksUniforms.skyFogExponent2,
+        uSkyFogDimension: chunksUniforms.skyFogDimension,
+        uSkyFogStrength: chunksUniforms.skyFogStrength,
         uWindDirection: chunksUniforms.windDirection,
         uWindSpeed: chunksUniforms.windSpeed,
         uTime: chunksUniforms.time,
@@ -5612,7 +6027,7 @@ export class World<T = any> extends Scene implements NetIntercept {
     });
 
     material.map = AtlasTexture.makeUnknownTexture(
-      this.options.textureUnitDimension
+      this.options.textureUnitDimension,
     );
     material.uniforms.map = { value: material.map };
 
@@ -5636,15 +6051,17 @@ export class World<T = any> extends Scene implements NetIntercept {
       transparent: boolean,
       map: Texture,
       isFluid: boolean,
-      lightReduce: boolean
+      lightReduce: boolean,
+      transparentStandalone: boolean,
     ) => {
       const mat = this.makeShaderMaterial();
 
       mat.side = transparent ? DoubleSide : FrontSide;
       mat.transparent = transparent;
       if (transparent) {
-        mat.depthWrite = isFluid ? false : true;
+        mat.depthWrite = !isFluid && transparentStandalone;
         mat.alphaTest = 0.1;
+        mat.uniforms.alphaTest.value = 0.1;
       }
       mat.map = map;
       mat.uniforms.map.value = map;
@@ -5670,16 +6087,20 @@ export class World<T = any> extends Scene implements NetIntercept {
     const totalSlots = textureGroups.size + ungroupedFaces;
     const countPerSide = perSide(totalSlots);
     const atlas = new AtlasTexture(countPerSide, textureUnitDimension);
+    const sharedOpaqueMaterial = make(false, atlas, false, true, false);
 
     this.chunkRenderer.uniforms.atlasSize.value = countPerSide;
 
     blocks.forEach((block) => {
-      const mat = make(
-        block.isSeeThrough,
-        atlas,
-        block.isFluid,
-        block.lightReduce
-      );
+      const mat = this.isSharedOpaqueMaterialBlock(block)
+        ? sharedOpaqueMaterial
+        : make(
+            block.isSeeThrough,
+            atlas,
+            block.isFluid,
+            block.lightReduce,
+            block.transparentStandalone,
+          );
       const key = this.makeChunkMaterialKey(block.id);
       this.chunkRenderer.materials.set(key, mat);
 
@@ -5690,7 +6111,8 @@ export class World<T = any> extends Scene implements NetIntercept {
           block.isSeeThrough,
           AtlasTexture.makeUnknownTexture(textureUnitDimension),
           block.isFluid,
-          block.lightReduce
+          block.lightReduce,
+          block.transparentStandalone,
         );
         const independentKey = this.makeChunkMaterialKey(block.id, face.name);
         this.chunkRenderer.materials.set(independentKey, independentMat);
@@ -5699,11 +6121,15 @@ export class World<T = any> extends Scene implements NetIntercept {
   }
 
   private makeChunkMaterialKey(id: number, faceName?: string, voxel?: Coords3) {
+    const block = this.getBlockById(id);
+
     return voxel
       ? `${id}-${faceName}-${voxel.join("-")}`
       : faceName
-      ? `${id}-${faceName}`
-      : `${id}`;
+        ? `${id}-${faceName}`
+        : this.isSharedOpaqueMaterialBlock(block)
+          ? SHARED_OPAQUE_MATERIAL_KEY
+          : `${id}`;
   }
 
   private trackChunkAt(vx: number, vy: number, vz: number) {
@@ -5751,13 +6177,13 @@ export class World<T = any> extends Scene implements NetIntercept {
     px: number,
     py: number,
     pz: number,
-    deltaData: Partial<Omit<VoxelDelta, "coords" | "timestamp" | "sequenceId">>
+    deltaData: Partial<Omit<VoxelDelta, "coords" | "timestamp" | "sequenceId">>,
   ) {
     const chunkName = ChunkUtils.getChunkName(
       ChunkUtils.mapVoxelToChunk(
         [px | 0, py | 0, pz | 0],
-        this.options.chunkSize
-      )
+        this.options.chunkSize,
+      ),
     );
 
     const delta: VoxelDelta = {
@@ -5785,7 +6211,7 @@ export class World<T = any> extends Scene implements NetIntercept {
   private markChunkForRemeshLevels(
     coords: Coords2,
     minLevel: number,
-    maxLevel: number
+    maxLevel: number,
   ) {
     for (let level = minLevel; level <= maxLevel; level++) {
       this.meshPipeline.onVoxelChange(coords[0], coords[1], level);
@@ -5846,7 +6272,7 @@ export class World<T = any> extends Scene implements NetIntercept {
           beforeInit
             ? "This has to be called before `world.init`."
             : "Remember to call the asynchronous function `world.init` beforehand."
-        }`
+        }`,
       );
     }
   }

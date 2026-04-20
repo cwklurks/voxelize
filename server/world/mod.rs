@@ -8,6 +8,7 @@ mod entity_ids;
 mod events;
 mod generators;
 mod interests;
+pub mod items;
 mod messages;
 mod metadata;
 mod physics;
@@ -50,7 +51,7 @@ use crate::{
     encode_message,
     protocols::Peer,
     server::{Message, MessageType, WsSender},
-    EntityOperation, EntityProtocol, PeerProtocol, Server, Vec2, Vec3,
+    EntityOperation, EntityProtocol, MethodProtocol, PeerProtocol, Server, Vec2, Vec3,
 };
 
 use super::common::ClientFilter;
@@ -65,6 +66,7 @@ pub use entity_ids::*;
 pub use events::*;
 pub use generators::*;
 pub use interests::*;
+pub use items::*;
 pub use messages::*;
 pub use physics::*;
 pub use registry::*;
@@ -109,12 +111,32 @@ pub fn default_client_parser(world: &mut World, metadata: &str, client_ent: Enti
             d.0.set(direction.0, direction.1, direction.2);
         }
     }
+
+    if let Some(crouching) = metadata.is_crouching {
+        let mut bodies = world.write_component::<RigidBodyComp>();
+        if let Some(b) = bodies.get_mut(client_ent) {
+            let standing_height = 1.8_f32;
+            let crouch_height = standing_height * 0.83;
+            let target_height = if crouching {
+                crouch_height
+            } else {
+                standing_height
+            };
+            let current_height = b.0.aabb.height();
+            if (current_height - target_height).abs() > 0.01 {
+                let min_y = b.0.aabb.min_y;
+                b.0.aabb.max_y = min_y + target_height;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PeerUpdate {
     position: Option<Vec3<f32>>,
     direction: Option<Vec3<f32>>,
+    is_crouching: Option<bool>,
 }
 
 /// Wrapper to make a non-Send/Sync type safely usable in contexts that require it.
@@ -165,6 +187,9 @@ pub struct World {
     /// The modifier of any new client.
     client_modifier: Option<Arc<dyn Fn(&mut World, Entity) + Send + Sync>>,
 
+    /// Called before a client entity is removed from the world.
+    client_leave_modifier: Option<Arc<dyn Fn(&mut World, Entity) + Send + Sync>>,
+
     /// The metadata parser for clients.
     client_parser: Arc<dyn Fn(&mut World, &str, Entity) + Send + Sync>,
 
@@ -183,6 +208,10 @@ pub struct World {
     /// A map to spawn and create entities.
     entity_loaders:
         HashMap<String, Arc<dyn Fn(&mut World, MetadataComp) -> EntityBuilder + Send + Sync>>,
+
+    extra_init_data: HashMap<String, serde_json::Value>,
+
+    items: Option<ItemRegistry>,
 
     addr: Option<Addr<SyncWorld>>,
 
@@ -455,6 +484,7 @@ struct BuiltInUpdateBlockEntityMethodPayload {
     id: String,
     json: String,
     is_partial: Option<bool>,
+    voxel: Option<[i32; 3]>,
 }
 
 impl World {
@@ -552,8 +582,11 @@ impl World {
             entity_loaders: HashMap::default(),
             client_parser: Arc::new(default_client_parser),
             client_modifier: None,
+            client_leave_modifier: None,
             transport_handle: None,
             command_handle: None,
+            extra_init_data: HashMap::default(),
+            items: None,
             addr: None,
             server_addr: None,
         };
@@ -563,6 +596,18 @@ impl World {
             world.write_resource::<MessageQueues>().push((
                 Message::new(&MessageType::Stats)
                     .json(&serde_json::to_string(&stats_json).unwrap())
+                    .build(),
+                ClientFilter::Direct(client_id.to_owned()),
+            ));
+        });
+
+        world.set_method_handle("vox-builtin:ping", |world, client_id, payload| {
+            world.write_resource::<MessageQueues>().push((
+                Message::new(&MessageType::Method)
+                    .method(MethodProtocol {
+                        name: "vox-builtin:pong".to_string(),
+                        payload: payload.to_string(),
+                    })
                     .build(),
                 ClientFilter::Direct(client_id.to_owned()),
             ));
@@ -609,7 +654,20 @@ impl World {
             drop((entities, ids));
 
             if to_update.is_empty() {
-                log::warn!("No entity found with ID: {}", payload.id);
+                if let Some(voxel) = payload.voxel {
+                    let voxel_key = Vec3(voxel[0], voxel[1], voxel[2]);
+                    if let Some(&entity) = world.chunks().block_entities.get(&voxel_key) {
+                        to_update.push(entity);
+                    }
+                }
+            }
+
+            if to_update.is_empty() {
+                log::warn!(
+                    "No entity found with ID: {} or voxel: {:?}",
+                    payload.id,
+                    payload.voxel
+                );
                 return;
             }
 
@@ -756,7 +814,7 @@ impl World {
 
     /// Add a transport sender to this world.
     pub(crate) fn add_transport(&mut self, id: &str, sender: &WsSender) {
-        let init_message = self.generate_init_message(id);
+        let (init_message, _) = self.generate_init_message(id, None, None);
         self.send(sender, &init_message);
         self.write_resource::<Transports>()
             .insert(id.to_owned(), sender.clone());
@@ -769,8 +827,6 @@ impl World {
 
     /// Add a client to the world by an ID and a WebSocket sender.
     pub(crate) fn add_client(&mut self, id: &str, username: &str, sender: &WsSender) {
-        let init_message = self.generate_init_message(id);
-
         let body =
             RigidBody::new(&AABB::new().scale_x(0.8).scale_y(1.8).scale_z(0.8).build()).build();
 
@@ -797,6 +853,21 @@ impl World {
             modifier(self, ent);
         }
 
+        let saved_position = self
+            .read_component::<PositionComp>()
+            .get(ent)
+            .map(|p| [p.0 .0, p.0 .1, p.0 .2])
+            .filter(|p| p[0] != 0.0 || p[1] != 0.0 || p[2] != 0.0);
+
+        let saved_direction = self
+            .read_component::<DirectionComp>()
+            .get(ent)
+            .map(|d| [d.0 .0, d.0 .1, d.0 .2])
+            .filter(|d| d[0] != 0.0 || d[1] != 0.0 || d[2] != 0.0);
+
+        let (init_message, init_entity_ids) =
+            self.generate_init_message(id, saved_position, saved_direction);
+
         self.clients_mut().insert(
             id.to_owned(),
             Client {
@@ -808,6 +879,17 @@ impl World {
         );
 
         self.entity_ids_mut().insert(id.to_owned(), ent.id());
+
+        {
+            let mut bookkeeping = self.write_resource::<Bookkeeping>();
+            let known = bookkeeping
+                .client_known_entities
+                .entry(id.to_owned())
+                .or_default();
+            for entity_id in init_entity_ids {
+                known.insert(entity_id);
+            }
+        }
 
         self.send(sender, &init_message);
 
@@ -825,11 +907,13 @@ impl World {
         self.bookkeeping_mut().remove_client(id);
 
         if let Some(client) = removed {
-            // Use a flag to track if we need to delete the entity
+            if let Some(handler) = self.client_leave_modifier.to_owned() {
+                handler(self, client.entity);
+            }
+
             let mut should_delete_entity = true;
 
             {
-                // Remove rapier physics body.
                 let interactors = self.ecs.read_storage::<InteractorComp>();
 
                 // Safely get the interactor component, with error handling
@@ -910,6 +994,13 @@ impl World {
         self.client_modifier = Some(Arc::new(modifier));
     }
 
+    pub fn set_client_leave_modifier<F: Fn(&mut World, Entity) + Send + Sync + 'static>(
+        &mut self,
+        modifier: F,
+    ) {
+        self.client_leave_modifier = Some(Arc::new(modifier));
+    }
+
     pub fn set_client_parser<F: Fn(&mut World, &str, Entity) + Send + Sync + 'static>(
         &mut self,
         parser: F,
@@ -947,6 +1038,18 @@ impl World {
         handle: F,
     ) {
         self.command_handle = Some(Arc::new(handle));
+    }
+
+    pub fn set_extra_init_data(&mut self, key: &str, value: serde_json::Value) {
+        self.extra_init_data.insert(key.to_owned(), value);
+    }
+
+    pub fn set_item_registry(&mut self, registry: ItemRegistry) {
+        self.items = Some(registry);
+    }
+
+    pub fn item_registry(&self) -> Option<&ItemRegistry> {
+        self.items.as_ref()
     }
 
     pub fn set_entity_loader<
@@ -1247,7 +1350,12 @@ impl World {
             loader(self, metadata.to_owned()).build()
         })) {
             Ok(ent) => {
-                self.populate_entity(ent, id, etype, metadata);
+                self.populate_entity(ent, id, etype, metadata.clone());
+
+                if let Some(pos) = metadata.get::<PositionComp>("position") {
+                    set_position(self.ecs_mut(), ent, pos.0 .0, pos.0 .1, pos.0 .2);
+                }
+
                 Some(ent)
             }
             Err(e) => {
@@ -1706,10 +1814,27 @@ impl World {
                         .unwrap_or_else(|_| {
                             panic!("EType filed does not exist on file: {:?}", path)
                         });
-                    let metadata: MetadataComp =
+                    let mut metadata: MetadataComp =
                         serde_json::from_value(data.remove("metadata").unwrap()).unwrap_or_else(
                             |_| panic!("Metadata field does not exist on file: {:?}", path),
                         );
+
+                    if etype.starts_with("block::") {
+                        if let Some(Value::String(json_str)) = metadata.map.get("json") {
+                            if let Ok(mut parsed) =
+                                serde_json::from_str::<serde_json::Map<String, Value>>(json_str)
+                            {
+                                if parsed.remove("viewers").is_some() {
+                                    metadata.map.insert(
+                                        "json".to_owned(),
+                                        Value::String(
+                                            serde_json::to_string(&parsed).unwrap_or_default(),
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
 
                     if let Some(ent) = self.revive_entity(&id, &etype, metadata.to_owned()) {
                         loaded_entities.insert(id.to_owned(), (etype, ent, metadata, true));
@@ -1740,7 +1865,12 @@ impl World {
         }
     }
 
-    fn generate_init_message(&self, id: &str) -> Message {
+    fn generate_init_message(
+        &self,
+        id: &str,
+        saved_position: Option<[f32; 3]>,
+        saved_direction: Option<[f32; 3]>,
+    ) -> (Message, Vec<String>) {
         let config = (*self.config()).to_owned();
         let mut json = HashMap::new();
 
@@ -1751,6 +1881,21 @@ impl World {
             "stats".to_owned(),
             json!(self.read_resource::<Stats>().get_stats()),
         );
+
+        if let Some(pos) = saved_position {
+            json.insert("savedPosition".to_owned(), json!(pos));
+        }
+        if let Some(dir) = saved_direction {
+            json.insert("savedDirection".to_owned(), json!(dir));
+        }
+
+        if let Some(items) = &self.items {
+            json.insert("items".to_owned(), items.to_client_json());
+        }
+
+        for (key, value) in &self.extra_init_data {
+            json.insert(key.clone(), value.clone());
+        }
 
         /* ------------------------ Loading other the clients ----------------------- */
         let ids = self.read_component::<IDComp>();
@@ -1773,17 +1918,17 @@ impl World {
         let metadatas = self.read_component::<MetadataComp>();
 
         let mut entities = vec![];
+        let mut entity_ids = vec![];
 
         for (id, etype, metadata) in (&ids, &etypes, &metadatas).join() {
-            if (!etype.0.starts_with("block::") && metadata.is_empty()) {
+            if !etype.0.starts_with("block::") && metadata.is_empty() {
                 continue;
             }
 
             let j_str = metadata.to_string();
 
+            entity_ids.push(id.0.to_owned());
             entities.push(EntityProtocol {
-                // Intentionally not using the `EntityOperation::Create` variant here
-                // because the entity is already technically created.
                 operation: EntityOperation::Update,
                 id: id.0.to_owned(),
                 r#type: etype.0.to_owned(),
@@ -1795,11 +1940,14 @@ impl World {
         drop(etypes);
         drop(metadatas);
 
-        Message::new(&MessageType::Init)
-            .world_name(&self.name)
-            .json(&serde_json::to_string(&json).unwrap())
-            .peers(&peers)
-            .entities(&entities)
-            .build()
+        (
+            Message::new(&MessageType::Init)
+                .world_name(&self.name)
+                .json(&serde_json::to_string(&json).unwrap())
+                .peers(&peers)
+                .entities(&entities)
+                .build(),
+            entity_ids,
+        )
     }
 }

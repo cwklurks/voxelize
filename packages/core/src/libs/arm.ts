@@ -2,6 +2,11 @@ import * as THREE from "three";
 
 import { Inputs } from "../core/inputs";
 import {
+  createEntityShadowUniforms,
+  ENTITY_SHADOW_FRAGMENT_PARS,
+  ENTITY_SHADOW_VERTEX_MAIN,
+  ENTITY_SHADOW_VERTEX_PARS,
+  EntityShadowUniforms,
   ShaderLightingUniforms,
   updateEntityShadowUniforms,
 } from "../core/world/entity-shadow-uniforms";
@@ -12,12 +17,12 @@ import { defaultArmsOptions } from "./character";
 
 const ARM_POSITION = new THREE.Vector3(1, -1, -1);
 const ARM_QUATERION = new THREE.Quaternion().setFromEuler(
-  new THREE.Euler(-Math.PI / 4, 0, -Math.PI / 8)
+  new THREE.Euler(-Math.PI / 4, 0, -Math.PI / 8),
 );
 const BLOCK_POSITION = new THREE.Vector3(1.4, -1.4, -2.061);
 const BLOCK_QUATERNION = new THREE.Quaternion().setFromAxisAngle(
   new THREE.Vector3(0, 1, 0),
-  -Math.PI / 4
+  -Math.PI / 4,
 );
 const ARM_TRANSITION_DURATION = 0.2; // Duration in seconds for arm transition animation
 
@@ -53,7 +58,7 @@ const SWING_QUATERNIONS = [
     -0.37533027751786524,
     -0.0746578340503426,
     -0.18023995550173696,
-    0.9061274463528878
+    0.9061274463528878,
   ),
 ];
 
@@ -65,6 +70,8 @@ export type ArmOptions = {
   armTexture?: THREE.Texture;
   customObjectOptions?: Record<string, ArmObjectOptions>;
   receiveShadows?: boolean;
+  receiveHeldObjectShadows?: boolean;
+  minOccluderDepth?: number;
 };
 
 type ArmObjectOptions = {
@@ -110,7 +117,7 @@ export class Arm extends THREE.Group {
   /**
    * An internal clock instance for calculating delta time.
    */
-  private clock = new THREE.Clock();
+  private timer = new THREE.Timer();
 
   // Animation properties for the arm transition
   private isTransitioning = false;
@@ -122,6 +129,10 @@ export class Arm extends THREE.Group {
   private initialArmY = 0;
   private targetArmY = 0;
   private currentArmObject: THREE.Object3D | null = null;
+
+  private heldObjectShadowUniforms: EntityShadowUniforms[] = [];
+
+  public heldLightColor = new THREE.Color(1, 1, 1);
 
   emitSwingEvent: () => void;
 
@@ -139,7 +150,7 @@ export class Arm extends THREE.Group {
       this.options.armObjectOptions?.position,
       this.options.armObjectOptions?.quaternion,
       this.options.armObjectOptions?.swingPositions,
-      this.options.armObjectOptions?.swingQuaternions
+      this.options.armObjectOptions?.swingQuaternions,
     );
     this.blockSwingClip = AnimationUtils.generateClip(
       "blockSwing",
@@ -147,12 +158,12 @@ export class Arm extends THREE.Group {
       this.options.blockObjectOptions?.position,
       this.options.blockObjectOptions?.quaternion,
       this.options.blockObjectOptions?.swingPositions,
-      this.options.blockObjectOptions?.swingQuaternions
+      this.options.blockObjectOptions?.swingQuaternions,
     );
 
     this.customSwingClips = {};
     for (const [type, options] of Object.entries(
-      this.options.customObjectOptions || {}
+      this.options.customObjectOptions || {},
     )) {
       this.customSwingClips[type] = AnimationUtils.generateClip(
         `customSwing-${type}`,
@@ -160,25 +171,48 @@ export class Arm extends THREE.Group {
         options.position,
         options.quaternion,
         options.swingPositions ?? generateSwingPositions(options.position),
-        options.swingQuaternions ?? SWING_QUATERNIONS
+        options.swingQuaternions ?? SWING_QUATERNIONS,
       );
     }
 
-    if (this.options.receiveShadows) {
+    if (this.shouldReceiveArmShadows()) {
       this.userData.receiveShadows = true;
     }
 
     this.setArm();
   }
 
-  updateShadowUniforms(lightingUniforms: ShaderLightingUniforms): void {
-    if (!this.options.receiveShadows) return;
+  updateShadowUniforms(
+    lightingUniforms: ShaderLightingUniforms,
+    playerWorldPosition?: THREE.Vector3,
+  ): void {
+    const receiveArmShadows = this.shouldReceiveArmShadows();
+    const receiveHeldObjectShadows = this.shouldReceiveHeldObjectShadows();
+    if (!receiveArmShadows && !receiveHeldObjectShadows) return;
 
-    this.traverse((child) => {
-      if (child instanceof CanvasBox && child.shadowUniforms) {
-        updateEntityShadowUniforms(child.shadowUniforms, lightingUniforms);
+    const minDepth = this.options.minOccluderDepth ?? 0.0;
+
+    if (receiveArmShadows) {
+      this.traverse((child) => {
+        if (child instanceof CanvasBox && child.shadowUniforms) {
+          updateEntityShadowUniforms(child.shadowUniforms, lightingUniforms);
+          child.shadowUniforms.uMinOccluderDepth.value = minDepth;
+          if (playerWorldPosition) {
+            child.shadowUniforms.uWorldOffset.value.copy(playerWorldPosition);
+          }
+        }
+      });
+    }
+
+    if (receiveHeldObjectShadows) {
+      for (const uniforms of this.heldObjectShadowUniforms) {
+        updateEntityShadowUniforms(uniforms, lightingUniforms);
+        uniforms.uMinOccluderDepth.value = minDepth;
+        if (playerWorldPosition) {
+          uniforms.uWorldOffset.value.copy(playerWorldPosition);
+        }
       }
-    });
+    }
   }
 
   /**
@@ -210,7 +244,7 @@ export class Arm extends THREE.Group {
   public setArmObject = (
     object: THREE.Object3D | undefined,
     animate: boolean,
-    customType?: string
+    customType?: string,
   ) => {
     if (!animate) {
       this.clear();
@@ -228,7 +262,7 @@ export class Arm extends THREE.Group {
 
       if (!this.isTransitioning) {
         this.isTransitioning = true;
-        this.transitionStartTime = this.clock.elapsedTime;
+        this.transitionStartTime = this.timer.getElapsed();
         this.transitionDirection = 0;
 
         if (this.children.length > 0) {
@@ -238,7 +272,7 @@ export class Arm extends THREE.Group {
         }
       } else if (this.transitionDirection === 1) {
         this.transitionDirection = 0;
-        this.transitionStartTime = this.clock.elapsedTime;
+        this.transitionStartTime = this.timer.getElapsed();
 
         if (this.currentArmObject) {
           this.initialArmY = this.currentArmObject.position.y;
@@ -249,11 +283,13 @@ export class Arm extends THREE.Group {
   };
 
   private setArm = () => {
+    this.heldObjectShadowUniforms = [];
+
     const arm = new CanvasBox({
       width: 0.5,
       height: 1,
       depth: 0.3,
-      receiveShadows: this.options.receiveShadows,
+      receiveShadows: this.shouldReceiveArmShadows(),
     });
 
     if (this.options.armTexture) {
@@ -275,7 +311,7 @@ export class Arm extends THREE.Group {
     arm.position.set(
       this.options.armObjectOptions?.position.x,
       this.options.armObjectOptions?.position.y,
-      this.options.armObjectOptions?.position.z
+      this.options.armObjectOptions?.position.z,
     );
     arm.quaternion.multiply(this.options.armObjectOptions?.quaternion);
 
@@ -292,7 +328,7 @@ export class Arm extends THREE.Group {
     object.position.set(
       this.options.blockObjectOptions?.position.x,
       this.options.blockObjectOptions?.position.y,
-      this.options.blockObjectOptions?.position.z
+      this.options.blockObjectOptions?.position.z,
     );
     object.quaternion.multiply(this.options.blockObjectOptions?.quaternion);
 
@@ -314,9 +350,11 @@ export class Arm extends THREE.Group {
     object.position.set(
       options.position.x,
       options.position.y,
-      options.position.z
+      options.position.z,
     );
     object.quaternion.multiply(options.quaternion);
+
+    this.injectShadowShaders(object);
 
     this.mixer = new THREE.AnimationMixer(object);
     this.swingAnimation = this.mixer.clipAction(this.customSwingClips[type]);
@@ -327,6 +365,77 @@ export class Arm extends THREE.Group {
     this.currentArmObject = object;
   };
 
+  private injectShadowShaders(object: THREE.Object3D): void {
+    this.heldObjectShadowUniforms = [];
+    if (!this.shouldReceiveHeldObjectShadows()) return;
+
+    object.traverse((child) => {
+      if (!("isMesh" in child) || !(child as THREE.Mesh).isMesh) return;
+      const mesh = child as THREE.Mesh;
+      const materials = Array.isArray(mesh.material)
+        ? mesh.material
+        : [mesh.material];
+
+      for (const material of materials) {
+        if ((material as THREE.Material).type !== "MeshBasicMaterial") continue;
+
+        material.userData.lightEffectSetup = true;
+
+        const shadowUniforms = createEntityShadowUniforms();
+        this.heldObjectShadowUniforms.push(shadowUniforms);
+
+        const lightColorRef = this.heldLightColor;
+        material.onBeforeCompile = (shader) => {
+          Object.assign(shader.uniforms, shadowUniforms);
+          shader.uniforms.uLightColor = { value: lightColorRef };
+
+          shader.vertexShader = shader.vertexShader
+            .replace(
+              "#include <uv_pars_vertex>",
+              `#include <uv_pars_vertex>
+${ENTITY_SHADOW_VERTEX_PARS}
+`,
+            )
+            .replace(
+              "#include <worldpos_vertex>",
+              `#include <worldpos_vertex>
+vec4 worldPosition = modelMatrix * vec4(transformed, 1.0);
+${ENTITY_SHADOW_VERTEX_MAIN}
+`,
+            );
+
+          shader.fragmentShader = shader.fragmentShader
+            .replace(
+              "#include <common>",
+              `#include <common>
+${ENTITY_SHADOW_FRAGMENT_PARS}
+uniform vec3 uLightColor;
+`,
+            )
+            .replace(
+              "#include <dithering_fragment>",
+              `#include <dithering_fragment>
+gl_FragColor.rgb *= uLightColor;
+`,
+            );
+        };
+
+        material.onBeforeCompile.toString = () => "held-object-shadow-shader";
+        material.needsUpdate = true;
+      }
+    });
+  }
+
+  private shouldReceiveArmShadows(): boolean {
+    return this.options.receiveShadows === true;
+  }
+
+  private shouldReceiveHeldObjectShadows(): boolean {
+    return (
+      this.options.receiveHeldObjectShadows ?? this.shouldReceiveArmShadows()
+    );
+  }
+
   /**
    *
    * Update the arm's animation. Note that when a arm is attached to a control,
@@ -334,13 +443,14 @@ export class Arm extends THREE.Group {
    */
   public update() {
     // Normalize the delta
-    const delta = Math.min(0.1, this.clock.getDelta());
+    this.timer.update();
+    const delta = Math.min(0.1, this.timer.getDelta());
 
     this.mixer.update(delta);
 
     // Handle arm object transition animation if active
     if (this.isTransitioning) {
-      const elapsed = this.clock.elapsedTime - this.transitionStartTime;
+      const elapsed = this.timer.getElapsed() - this.transitionStartTime;
       const progress = Math.min(elapsed / this.transitionDuration, 1);
 
       // Use more subtle easing functions
@@ -361,7 +471,7 @@ export class Arm extends THREE.Group {
           const newY = THREE.MathUtils.lerp(
             this.initialArmY,
             this.targetArmY,
-            easedProgress
+            easedProgress,
           );
           this.currentArmObject.position.y = newY;
         }
@@ -393,7 +503,7 @@ export class Arm extends THREE.Group {
 
           // Start the up animation
           this.transitionDirection = 1;
-          this.transitionStartTime = this.clock.elapsedTime;
+          this.transitionStartTime = this.timer.getElapsed();
         }
       } else {
         // Moving up phase - use easeInOutQuad for natural entrance
@@ -402,7 +512,7 @@ export class Arm extends THREE.Group {
           const newY = THREE.MathUtils.lerp(
             this.initialArmY,
             this.targetArmY,
-            easedProgress
+            easedProgress,
           );
           this.currentArmObject.position.y = newY;
         }

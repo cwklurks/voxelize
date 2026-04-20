@@ -11,13 +11,14 @@ import { NetIntercept } from "./network";
 export type CommandOptions<
   T extends ZodObject<Record<string, ZodTypeAny>> = ZodObject<
     Record<string, never>
-  >
+  >,
 > = {
   description: string;
   category?: string;
   aliases?: string[];
   flags?: string[];
   args?: T;
+  tabComplete?: Partial<Record<keyof z.infer<T>, () => string[]>>;
 };
 
 /**
@@ -26,7 +27,7 @@ export type CommandOptions<
 export type CommandInfo<
   T extends ZodObject<Record<string, ZodTypeAny>> = ZodObject<
     Record<string, never>
-  >
+  >,
 > = {
   process: (args: z.infer<T>) => void;
   description: string;
@@ -34,6 +35,7 @@ export type CommandInfo<
   aliases: string[];
   flags: string[];
   args: T;
+  tabComplete: Partial<Record<string, () => string[]>>;
 };
 
 /**
@@ -45,6 +47,7 @@ export type ArgMetadata = {
   required: boolean;
   options?: string[];
   defaultValue?: string | number | boolean;
+  tabComplete?: () => string[];
 };
 
 /**
@@ -148,7 +151,7 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
             const errorMessage = this.formatCommandError(
               error,
               trigger,
-              commandInfo
+              commandInfo,
             );
             this.onChat({
               type: "SYSTEM",
@@ -161,7 +164,7 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
 
       if (this.fallbackCommand) {
         this.fallbackCommand(
-          chat.body.substring(this._commandSymbol.length).trim()
+          chat.body.substring(this._commandSymbol.length).trim(),
         );
       }
     }
@@ -172,9 +175,42 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
     });
   }
 
+  private splitQuotedTokens(raw: string): string[] {
+    const tokens: string[] = [];
+    let current = "";
+    let quoteChar: string | null = null;
+
+    for (let i = 0; i < raw.length; i++) {
+      const ch = raw[i];
+
+      if (quoteChar) {
+        if (ch === quoteChar) {
+          quoteChar = null;
+        } else {
+          current += ch;
+        }
+      } else if (ch === '"' || ch === "'") {
+        quoteChar = ch;
+      } else if (ch === " ") {
+        if (current) {
+          tokens.push(current);
+          current = "";
+        }
+      } else {
+        current += ch;
+      }
+    }
+
+    if (current) {
+      tokens.push(current);
+    }
+
+    return tokens;
+  }
+
   private parseArgs<T extends ZodObject<Record<string, ZodTypeAny>>>(
     raw: string,
-    schema: T
+    schema: T,
   ): z.infer<T> {
     const shape = schema.shape;
     const keys = Object.keys(shape);
@@ -183,7 +219,7 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
       return schema.parse({ rest: raw });
     }
 
-    const words = raw.split(" ").filter(Boolean);
+    const words = this.splitQuotedTokens(raw);
     const rawObj: Record<string, string> = {};
     const keySet = new Set(keys);
     const assignedKeys = new Set<string>();
@@ -194,6 +230,12 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
       let innerType = shape[key] as ZodTypeAny;
       if (this.isOptionalSchema(innerType)) {
         innerType = innerType.unwrap();
+      }
+      if (this.hasDefault(innerType)) {
+        const def = (
+          innerType as ZodTypeAny & { _def: { innerType: ZodTypeAny } }
+        )._def;
+        innerType = def.innerType;
       }
       if (this.isBooleanSchema(innerType)) {
         booleanKeys.add(key);
@@ -237,7 +279,7 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
   private formatCommandError(
     error: unknown,
     trigger: string,
-    commandInfo: CommandInfo<ZodObject<Record<string, ZodTypeAny>>>
+    commandInfo: CommandInfo<ZodObject<Record<string, ZodTypeAny>>>,
   ): string {
     const argMetadata = this.extractArgMetadata(commandInfo.args);
     const usageArgs = argMetadata
@@ -264,19 +306,19 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
           if (options.length <= 6) {
             errorLines.push(
               `$#FF6B6B$Invalid ${fieldName}. Valid options: $white$${options.join(
-                ", "
-              )}`
+                ", ",
+              )}`,
             );
           } else {
             errorLines.push(
               `$#FF6B6B$Invalid ${fieldName}. Valid: $white$${options
                 .slice(0, 5)
-                .join(", ")}$#FF6B6B$ (+${options.length - 5} more)`
+                .join(", ")}$#FF6B6B$ (+${options.length - 5} more)`,
             );
           }
         } else if (argMeta?.required && issue.message.includes("Required")) {
           errorLines.push(
-            `$#FF6B6B$Missing required argument: $white$<${fieldName}>`
+            `$#FF6B6B$Missing required argument: $white$<${fieldName}>`,
           );
         } else {
           errorLines.push(`$#FF6B6B$${fieldName}: $white$${issue.message}`);
@@ -305,11 +347,11 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
   public addCommand<
     T extends ZodObject<Record<string, ZodTypeAny>> = ZodObject<
       Record<string, never>
-    >
+    >,
   >(
     trigger: string,
     process: (args: z.infer<T>) => void,
-    options: CommandOptions<T>
+    options: CommandOptions<T>,
   ): () => void {
     if (this.commands.has(trigger)) {
       throw new Error(`Command trigger already taken: ${trigger}`);
@@ -326,24 +368,26 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
       aliases: options.aliases || [],
       flags: options.flags || [],
       args: (options.args ?? Chat.emptySchema) as T,
+      tabComplete:
+        (options.tabComplete as Partial<Record<string, () => string[]>>) ?? {},
     };
 
     this.commands.set(
       trigger,
-      commandInfo as CommandInfo<ZodObject<Record<string, ZodTypeAny>>>
+      commandInfo as CommandInfo<ZodObject<Record<string, ZodTypeAny>>>,
     );
 
     for (const alias of commandInfo.aliases) {
       if (this.commands.has(alias)) {
         console.warn(
-          `Command alias for "${trigger}", "${alias}" ignored as already taken.`
+          `Command alias for "${trigger}", "${alias}" ignored as already taken.`,
         );
         continue;
       }
 
       this.commands.set(
         alias,
-        commandInfo as CommandInfo<ZodObject<Record<string, ZodTypeAny>>>
+        commandInfo as CommandInfo<ZodObject<Record<string, ZodTypeAny>>>,
       );
     }
 
@@ -407,13 +451,13 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
   }
 
   private isOptionalSchema(
-    schema: ZodTypeAny
+    schema: ZodTypeAny,
   ): schema is ZodOptional<ZodTypeAny> {
     return "unwrap" in schema && typeof schema.unwrap === "function";
   }
 
   private isEnumSchema(
-    schema: ZodTypeAny
+    schema: ZodTypeAny,
   ): schema is ZodTypeAny & { options: string[] } {
     return "options" in schema && Array.isArray(schema.options);
   }
@@ -431,7 +475,8 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
     if (!trueResult.success || !falseResult.success) return false;
     if (trueResult.data !== true || falseResult.data !== false) return false;
     const stringResult = schema.safeParse("not_a_boolean_string_xyz");
-    return !stringResult.success;
+    if (!stringResult.success) return true;
+    return stringResult.data === true;
   }
 
   private hasDefault(schema: ZodTypeAny): boolean {
@@ -451,7 +496,8 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
   }
 
   private extractArgMetadata(
-    schema: ZodObject<Record<string, ZodTypeAny>> | undefined
+    schema: ZodObject<Record<string, ZodTypeAny>> | undefined,
+    tabComplete?: Partial<Record<string, () => string[]>>,
   ): ArgMetadata[] {
     if (!schema) {
       return [];
@@ -483,6 +529,8 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
         innerType = innerType.unwrap();
       }
 
+      const tc = tabComplete?.[name];
+
       if (this.isEnumSchema(innerType)) {
         result.push({
           name,
@@ -490,13 +538,32 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
           required,
           options: innerType.options as string[],
           defaultValue,
+          tabComplete: tc,
         });
       } else if (this.isBooleanSchema(innerType)) {
-        result.push({ name, type: "boolean", required, defaultValue });
+        result.push({
+          name,
+          type: "boolean",
+          required,
+          defaultValue,
+          tabComplete: tc,
+        });
       } else if (this.isNumberSchema(innerType)) {
-        result.push({ name, type: "number", required, defaultValue });
+        result.push({
+          name,
+          type: "number",
+          required,
+          defaultValue,
+          tabComplete: tc,
+        });
       } else {
-        result.push({ name, type: "string", required, defaultValue });
+        result.push({
+          name,
+          type: "string",
+          required,
+          defaultValue,
+          tabComplete: tc,
+        });
       }
     }
 
@@ -543,7 +610,9 @@ export class Chat<T extends ChatProtocol = ChatProtocol>
         category: commandInfo.category,
         aliases: commandInfo.aliases,
         flags: commandInfo.flags,
-        args: commandInfo.args ? this.extractArgMetadata(commandInfo.args) : [],
+        args: commandInfo.args
+          ? this.extractArgMetadata(commandInfo.args, commandInfo.tabComplete)
+          : [],
       });
     });
 

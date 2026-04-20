@@ -66,8 +66,7 @@ impl<'a> System<'a> for EntitiesSendingSystem {
         self.entity_updates_buffer.clear();
         self.new_entity_ids_buffer.clear();
 
-        let entity_visible_radius =
-            (config.max_chunks_per_tick as f32) * (config.chunk_size as f32);
+        let entity_visible_radius = config.entity_visible_radius;
 
         let mut new_entity_handlers = HashMap::new();
 
@@ -252,6 +251,11 @@ impl<'a> System<'a> for EntitiesSendingSystem {
                 let entities_to_delete: Vec<String> = known_entities
                     .iter()
                     .filter(|entity_id| {
+                        if let Some((etype, ..)) = new_bookkeeping_records.get(*entity_id) {
+                            if etype.starts_with("block::") {
+                                return false;
+                            }
+                        }
                         if let Some(entity_pos) = entity_positions.get(*entity_id) {
                             let dx = entity_pos.0 - client_pos.0;
                             let dy = entity_pos.1 - client_pos.1;
