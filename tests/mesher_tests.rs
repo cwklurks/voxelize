@@ -1,6 +1,13 @@
 use voxelize::{
-    Block, Chunk, ChunkOptions, Chunks, Mesher, Registry, Vec2, Vec3, VoxelAccess, WorldConfig,
+    Block, Chunk, ChunkOptions, Chunks, Mesher, Registry, Vec2, VoxelAccess, WorldConfig,
 };
+use voxelize_mesher::{mesh_space, mesh_space_greedy};
+
+fn to_mesher_registry(registry: &Registry) -> voxelize_mesher::Registry {
+    let mut r = registry.to_mesher_registry();
+    r.build_cache();
+    r
+}
 
 fn create_test_config_with_greedy(greedy: bool) -> WorldConfig {
     WorldConfig {
@@ -37,10 +44,10 @@ fn test_mesh_empty_space() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     assert!(
         geometries.is_empty(),
@@ -73,10 +80,10 @@ fn test_mesh_single_block() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     assert!(
         !geometries.is_empty(),
@@ -127,10 +134,10 @@ fn test_mesh_surrounded_block() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     if geometries.is_empty() {
         return;
@@ -178,10 +185,10 @@ fn test_mesh_layer() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     assert!(!geometries.is_empty(), "Layer should produce geometry");
 
@@ -254,10 +261,10 @@ fn test_mesh_produces_valid_geometry() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     for geometry in geometries {
         assert_eq!(
@@ -309,11 +316,11 @@ fn test_greedy_meshing_layer() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let greedy_geometries = Mesher::mesh_space_greedy(&min, &max, &space, &registry);
-    let naive_geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let greedy_geometries = mesh_space_greedy(&min, &max, &space, &to_mesher_registry(&registry));
+    let naive_geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     assert!(
         !greedy_geometries.is_empty(),
@@ -360,10 +367,10 @@ fn test_greedy_meshing_valid_geometry() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space_greedy(&min, &max, &space, &registry);
+    let geometries = mesh_space_greedy(&min, &max, &space, &to_mesher_registry(&registry));
 
     for geometry in geometries {
         assert_eq!(
@@ -415,10 +422,10 @@ fn test_greedy_meshing_disabled() {
 
     let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 16, 16);
+    let min = [0, 0, 0];
+    let max = [16, 16, 16];
 
-    let geometries = Mesher::mesh_space(&min, &max, &space, &registry);
+    let geometries = mesh_space(&min, &max, &space, &to_mesher_registry(&registry));
 
     assert!(
         !geometries.is_empty(),

@@ -1,7 +1,6 @@
 use criterion::{black_box, criterion_group, criterion_main, BenchmarkId, Criterion};
-use voxelize::{
-    Block, Chunk, ChunkOptions, Chunks, Mesher, Registry, Vec2, Vec3, VoxelAccess, WorldConfig,
-};
+use voxelize::{Block, Chunk, ChunkOptions, Chunks, Registry, Vec2, VoxelAccess, WorldConfig};
+use voxelize_mesher::mesh_space;
 
 fn create_test_registry() -> Registry {
     let mut registry = Registry::new();
@@ -64,6 +63,8 @@ fn bench_mesh_space(c: &mut Criterion) {
     };
 
     let registry = create_test_registry();
+    let mut mesher_registry = registry.to_mesher_registry();
+    mesher_registry.build_cache();
     let chunks = create_test_chunks(&config);
     let coords = Vec2(0, 0);
 
@@ -73,16 +74,16 @@ fn bench_mesh_space(c: &mut Criterion) {
         .needs_height_maps()
         .build();
 
-    let min = Vec3(0, 0, 0);
-    let max = Vec3(16, 32, 16);
+    let min = [0, 0, 0];
+    let max = [16, 32, 16];
 
     c.bench_function("mesh_space_16x32x16", |b| {
         b.iter(|| {
-            Mesher::mesh_space(
+            mesh_space(
                 black_box(&min),
                 black_box(&max),
-                black_box(&space as &dyn VoxelAccess),
-                black_box(&registry),
+                black_box(&space),
+                black_box(&mesher_registry),
             )
         })
     });
@@ -100,6 +101,8 @@ fn bench_mesh_space_sizes(c: &mut Criterion) {
     };
 
     let registry = create_test_registry();
+    let mut mesher_registry = registry.to_mesher_registry();
+    mesher_registry.build_cache();
 
     for height in [8, 16, 32, 64].iter() {
         let chunks = create_test_chunks(&config);
@@ -107,19 +110,19 @@ fn bench_mesh_space_sizes(c: &mut Criterion) {
 
         let space = chunks.make_space(&coords, 1).needs_voxels().build();
 
-        let min = Vec3(0, 0, 0);
-        let max = Vec3(16, *height, 16);
+        let min = [0, 0, 0];
+        let max = [16, *height, 16];
 
         group.bench_with_input(
             BenchmarkId::from_parameter(format!("16x{}x16", height)),
             height,
             |b, _| {
                 b.iter(|| {
-                    Mesher::mesh_space(
+                    mesh_space(
                         black_box(&min),
                         black_box(&max),
-                        black_box(&space as &dyn VoxelAccess),
-                        black_box(&registry),
+                        black_box(&space),
+                        black_box(&mesher_registry),
                     )
                 })
             },
